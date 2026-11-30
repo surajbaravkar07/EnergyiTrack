@@ -3,30 +3,21 @@ import io
 import os
 import pandas as pd
 from flask import Flask, Response, jsonify, render_template, request
+from db import (
+    CSV_COLUMNS,
+    delete_record_in_store,
+    get_storage_status,
+    insert_record,
+    load_records_df,
+    reset_records_in_store,
+    update_record_in_store,
+)
 
 app = Flask(__name__)
 
-# Path to the CSV file storing all manufacturing and maintenance records
+# Path to the CSV fallback file storing manufacturing and maintenance records
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CSV_FILE = os.path.join(BASE_DIR, "manufacturing.csv")
-
-# Ordered column names for manufacturing.csv
-CSV_COLUMNS = [
-    "Record ID",
-    "Date",
-    "Machine ID",
-    "Product",
-    "Shift",
-    "Energy interval start",
-    "Energy interval end",
-    "Production interval start",
-    "Production interval end",
-    "Energy consumed (kWh)",
-    "Units produced",
-    "Maintenance status",
-    "Maintenance date",
-    "Maintenance description",
-]
 
 ALLOWED_MACHINES = ["M1", "M2"]
 ALLOWED_PRODUCTS = ["Product A", "Product B"]
@@ -101,44 +92,95 @@ def format_number(value):
 
 
 def build_synthetic_dataset():
-    """Create the 24 initial synthetic records across 6 days, 2 machines, 2 products, and 2 shifts."""
+    """Create 60 rich synthetic records across 15 days, 2 machines, 2 products, and 2 shifts."""
     raw_specs = [
-        # Day 1: 2026-11-20
+        # Day 1: 2026-11-11
+        ("2026-11-11", "M1", "Product A", "Morning", 96, 24, "Normal", "", "", None),
+        ("2026-11-11", "M2", "Product B", "Morning", 162, 28, "Normal", "", "", None),
+        ("2026-11-11", "M1", "Product B", "Evening", 210, 32, "Normal", "", "", None),
+        ("2026-11-11", "M2", "Product A", "Evening", 118, 25, "Normal", "", "", None),
+        # Day 2: 2026-11-12
+        ("2026-11-12", "M1", "Product A", "Morning", 132, 32, "Normal", "", "", None),
+        ("2026-11-12", "M2", "Product B", "Morning", 198, 34, "Normal", "", "", None),
+        ("2026-11-12", "M1", "Product B", "Evening", 190, 28, "Recently Serviced", "2026-11-12", "Bearing lubrication", None),
+        ("2026-11-12", "M2", "Product A", "Evening", 152, 31, "Normal", "", "", None),
+        # Day 3: 2026-11-13
+        ("2026-11-13", "M1", "Product A", "Morning", 156, 40, "Recently Serviced", "2026-11-13", "Calibrated flow meter", None),
+        ("2026-11-13", "M2", "Product B", "Morning", 134, 22, "Normal", "", "", None),
+        ("2026-11-13", "M1", "Product B", "Evening", 248, 36, "Normal", "", "", None),
+        ("2026-11-13", "M2", "Product A", "Evening", 178, 36, "Normal", "", "", None),
+        # Day 4: 2026-11-14
+        ("2026-11-14", "M1", "Product A", "Morning", 118, 28, "Normal", "", "", None),
+        # Intentional Test Case: Missing energy reading
+        ("2026-11-14", "M2", "Product A", "Morning", "", 28, "Normal", "", "", None),
+        ("2026-11-14", "M1", "Product B", "Evening", 276, 40, "Normal", "", "", None),
+        ("2026-11-14", "M2", "Product B", "Evening", 212, 32, "Normal", "", "", None),
+        # Day 5: 2026-11-15
+        ("2026-11-15", "M1", "Product A", "Morning", 184, 44, "Normal", "", "", None),
+        ("2026-11-15", "M2", "Product B", "Morning", 188, 30, "Maintenance Required", "2026-11-15", "Heater coil check", None),
+        ("2026-11-15", "M1", "Product B", "Evening", 166, 24, "Normal", "", "", None),
+        ("2026-11-15", "M2", "Product A", "Evening", 206, 42, "Normal", "", "", None),
+        # Day 6: 2026-11-16
+        ("2026-11-16", "M1", "Product A", "Morning", 146, 36, "Normal", "", "", None),
+        # Intentional Test Case: Mismatched time interval
+        ("2026-11-16", "M2", "Product B", "Morning", 152, 26, "Normal", "", "", ("2026-11-16 08:00", "2026-11-16 15:00")),
+        ("2026-11-16", "M1", "Product B", "Evening", 298, 44, "Recently Serviced", "2026-11-16", "Valve seal replacement", None),
+        ("2026-11-16", "M2", "Product A", "Evening", 142, 30, "Normal", "", "", None),
+        # Day 7: 2026-11-17
+        ("2026-11-17", "M2", "Product A", "Morning", 198, 48, "Normal", "", "", None),
+        ("2026-11-17", "M1", "Product B", "Morning", 214, 38, "Normal", "", "", None),
+        ("2026-11-17", "M2", "Product B", "Evening", 315, 46, "Normal", "", "", None),
+        # Intentional Test Case: Missing production count
+        ("2026-11-17", "M1", "Product A", "Evening", 132, "", "Normal", "", "", None),
+        # Day 8: 2026-11-18
+        ("2026-11-18", "M1", "Product A", "Morning", 76, 18, "Normal", "", "", None),
+        ("2026-11-18", "M2", "Product B", "Morning", 256, 45, "Normal", "", "", None),
+        # Intentional Test Case: Unusually high energy intensity (304 / 32 = 9.5 kWh/unit)
+        ("2026-11-18", "M2", "Product B", "Evening", 304, 32, "Maintenance Required", "2026-11-18", "Compressor overload", None),
+        ("2026-11-18", "M1", "Product A", "Evening", 168, 34, "Normal", "", "", None),
+        # Day 9: 2026-11-19
+        ("2026-11-19", "M2", "Product A", "Morning", 140, 34, "Recently Serviced", "2026-11-19", "Compressor overhaul", None),
+        ("2026-11-19", "M1", "Product B", "Morning", 174, 30, "Normal", "", "", None),
+        ("2026-11-19", "M2", "Product B", "Evening", 264, 38, "Normal", "", "", None),
+        # Intentional Test Case: Zero production
+        ("2026-11-19", "M1", "Product A", "Evening", 42, 0, "Maintenance Required", "2026-11-19", "Feeder motor stall", None),
+        # Day 10: 2026-11-20
         ("2026-11-20", "M1", "Product A", "Morning", 100, 25, "Normal", "", "", None),
-        ("2026-11-20", "M2", "Product B", "Morning", 150, 25, "Normal", "", "", None),
-        ("2026-11-20", "M1", "Product B", "Evening", 140, 20, "Normal", "", "", None),
-        ("2026-11-20", "M2", "Product A", "Evening", 100, 20, "Normal", "", "", None),
-        # Day 2: 2026-11-21
-        ("2026-11-21", "M1", "Product A", "Morning", 114, 30, "Recently Serviced", "2026-11-20", "Lubrication", None),
-        ("2026-11-21", "M2", "Product B", "Morning", 116, 20, "Normal", "", "", None),
-        ("2026-11-21", "M1", "Product B", "Evening", 204, 30, "Normal", "", "", None),
-        ("2026-11-21", "M2", "Product A", "Evening", 144, 30, "Normal", "", "", None),
-        # Day 3: 2026-11-22
-        ("2026-11-22", "M1", "Product A", "Morning", 84, 20, "Normal", "", "", None),
+        # Intentional Test Case: Unusually low energy intensity (84 / 35 = 2.4 kWh/unit)
+        ("2026-11-20", "M2", "Product A", "Morning", 84, 35, "Recently Serviced", "2026-11-20", "Sensor recalibration", None),
+        ("2026-11-20", "M1", "Product B", "Evening", 162, 24, "Normal", "", "", None),
+        ("2026-11-20", "M2", "Product A", "Evening", 114, 24, "Normal", "", "", None),
+        # Day 11: 2026-11-21
+        ("2026-11-21", "M1", "Product A", "Morning", 148, 38, "Recently Serviced", "2026-11-20", "Lubrication", None),
+        ("2026-11-21", "M2", "Product B", "Morning", 142, 24, "Normal", "", "", None),
+        ("2026-11-21", "M1", "Product B", "Evening", 232, 34, "Normal", "", "", None),
+        ("2026-11-21", "M2", "Product A", "Evening", 164, 34, "Normal", "", "", None),
+        # Day 12: 2026-11-22
+        ("2026-11-22", "M1", "Product A", "Morning", 92, 22, "Normal", "", "", None),
         # Intentional Test Case: Mismatched time interval
         ("2026-11-22", "M2", "Product B", "Morning", 120, 20, "Normal", "", "", ("2026-11-22 08:00", "2026-11-22 15:00")),
-        ("2026-11-22", "M1", "Product B", "Evening", 180, 25, "Recently Serviced", "2026-11-21", "Lubrication", None),
-        ("2026-11-22", "M2", "Product A", "Evening", 130, 25, "Recently Serviced", "2026-11-22", "Belt alignment", None),
-        # Day 4: 2026-11-23
+        ("2026-11-22", "M1", "Product B", "Evening", 204, 30, "Recently Serviced", "2026-11-21", "Lubrication", None),
+        ("2026-11-22", "M2", "Product A", "Evening", 184, 38, "Recently Serviced", "2026-11-22", "Belt alignment", None),
+        # Day 13: 2026-11-23
         # Intentional Test Case: Missing energy reading
         ("2026-11-23", "M2", "Product A", "Morning", "", 25, "Normal", "", "", None),
-        ("2026-11-23", "M1", "Product B", "Morning", 186, 30, "Normal", "", "", None),
-        ("2026-11-23", "M2", "Product B", "Evening", 140, 20, "Normal", "", "", None),
+        ("2026-11-23", "M1", "Product B", "Morning", 208, 36, "Normal", "", "", None),
+        ("2026-11-23", "M2", "Product B", "Evening", 152, 22, "Normal", "", "", None),
         # Intentional Test Case: Missing production count
         ("2026-11-23", "M1", "Product A", "Evening", 120, "", "Normal", "", "", None),
-        # Day 5: 2026-11-24
-        # Intentional Test Case: Unusually high energy intensity (160 / 20 = 8 kWh/unit vs baseline 4)
-        ("2026-11-24", "M2", "Product A", "Morning", 160, 20, "Maintenance Required", "2026-11-24", "Motor inspection", None),
-        # Intentional Test Case: Unusually low energy intensity (60 / 20 = 3 kWh/unit vs baseline 6)
-        ("2026-11-24", "M1", "Product B", "Morning", 60, 20, "Recently Serviced", "2026-11-23", "Filter replacement", None),
-        ("2026-11-24", "M2", "Product B", "Evening", 170, 25, "Normal", "", "", None),
+        # Day 14: 2026-11-24
+        # Intentional Test Case: Unusually high energy intensity (176 / 22 = 8.0 kWh/unit vs baseline ~4.1)
+        ("2026-11-24", "M2", "Product A", "Morning", 176, 22, "Maintenance Required", "2026-11-24", "Motor inspection", None),
+        # Intentional Test Case: Unusually low energy intensity (66 / 22 = 3.0 kWh/unit vs baseline ~5.8)
+        ("2026-11-24", "M1", "Product B", "Morning", 66, 22, "Recently Serviced", "2026-11-23", "Filter replacement", None),
+        ("2026-11-24", "M2", "Product B", "Evening", 198, 29, "Normal", "", "", None),
         # Intentional Test Case: Zero production
         ("2026-11-24", "M1", "Product A", "Evening", 40, 0, "Maintenance Required", "2026-11-24", "Conveyor jam check", None),
-        # Day 6: 2026-11-25
-        ("2026-11-25", "M2", "Product A", "Morning", 100, 25, "Normal", "", "", None),
-        ("2026-11-25", "M1", "Product B", "Morning", 150, 25, "Normal", "", "", None),
-        ("2026-11-25", "M2", "Product B", "Evening", 216, 30, "Normal", "", "", None),
-        ("2026-11-25", "M1", "Product A", "Evening", 100, 20, "Normal", "", "", None),
+        # Day 15: 2026-11-25
+        ("2026-11-25", "M2", "Product A", "Morning", 204, 52, "Normal", "", "", None),
+        ("2026-11-25", "M1", "Product B", "Morning", 272, 48, "Normal", "", "", None),
+        ("2026-11-25", "M2", "Product B", "Evening", 326, 50, "Normal", "", "", None),
+        ("2026-11-25", "M1", "Product A", "Evening", 182, 40, "Normal", "", "", None),
     ]
 
     rows = []
@@ -174,17 +216,22 @@ def build_synthetic_dataset():
 
 
 def reset_csv_data():
-    """Restore manufacturing.csv to the original 24 synthetic records."""
-    df = build_synthetic_dataset()
-    df.to_csv(CSV_FILE, index=False)
-    return df
+    """Restore PostgreSQL (if configured) and manufacturing.csv to the 60 synthetic records."""
+    return reset_records_in_store(CSV_FILE, build_synthetic_dataset)
 
 
 def load_csv_data():
-    """Load manufacturing.csv, creating the initial synthetic dataset if the file is missing."""
-    if not os.path.exists(CSV_FILE):
-        return reset_csv_data()
-    return pd.read_csv(CSV_FILE, dtype=str, keep_default_na=False)
+    """Load records from PostgreSQL (when configured) or local manufacturing.csv."""
+    return load_records_df(CSV_FILE, build_synthetic_dataset)
+
+
+def generate_next_record_id(df):
+    """Return the next sequential Record ID (e.g. R61) not already present in df."""
+    next_num = len(df) + 1
+    existing_ids = set(df["Record ID"].astype(str).tolist())
+    while f"R{next_num:02d}" in existing_ids:
+        next_num += 1
+    return f"R{next_num:02d}"
 
 
 def evaluate_record(row):
@@ -687,22 +734,17 @@ def api_calculate_preview():
 
 @app.route("/api/records", methods=["POST"])
 def api_add_record():
-    """Validate and save a new manufacturing record to manufacturing.csv."""
+    """Validate and save a new manufacturing record to PostgreSQL or CSV."""
     payload = request.get_json(silent=True) or {}
     row_dict, error = validate_manual_payload(payload)
     if error:
         return jsonify({"error": error}), 400
 
     df = load_csv_data()
-    next_num = len(df) + 1
-    existing_ids = set(df["Record ID"].astype(str).tolist())
-    while f"R{next_num:02d}" in existing_ids:
-        next_num += 1
-    new_id = f"R{next_num:02d}"
+    new_id = generate_next_record_id(df)
     row_dict["Record ID"] = new_id
 
-    df = pd.concat([df, pd.DataFrame([row_dict], columns=CSV_COLUMNS)], ignore_index=True)
-    df.to_csv(CSV_FILE, index=False)
+    insert_record(CSV_FILE, row_dict, build_synthetic_dataset)
 
     dashboard = build_dashboard_payload(
         clean_text(payload.get("filter_product")) or "All",
@@ -719,7 +761,7 @@ def api_add_record():
 
 @app.route("/api/records/<record_id>", methods=["PUT"])
 def api_update_record(record_id):
-    """Update an existing manufacturing or maintenance record in manufacturing.csv."""
+    """Update an existing manufacturing or maintenance record in PostgreSQL or CSV."""
     payload = request.get_json(silent=True) or {}
     df = load_csv_data()
 
@@ -752,9 +794,7 @@ def api_update_record(record_id):
         return jsonify({"error": error}), 400
 
     row_dict["Record ID"] = record_id
-    for col in CSV_COLUMNS:
-        df.at[row_idx, col] = row_dict[col]
-    df.to_csv(CSV_FILE, index=False)
+    update_record_in_store(CSV_FILE, record_id, row_dict, build_synthetic_dataset)
 
     dashboard = build_dashboard_payload(
         clean_text(payload.get("filter_product")) or "All",
@@ -771,13 +811,12 @@ def api_update_record(record_id):
 
 @app.route("/api/records/<record_id>", methods=["DELETE"])
 def api_delete_record(record_id):
-    """Delete a record from manufacturing.csv and return recalculated dashboard data."""
+    """Delete a record from PostgreSQL or CSV and return recalculated dashboard data."""
     df = load_csv_data()
     if record_id not in df["Record ID"].values:
         return jsonify({"error": f"Record {record_id} not found."}), 404
 
-    df = df[df["Record ID"] != record_id]
-    df.to_csv(CSV_FILE, index=False)
+    delete_record_in_store(CSV_FILE, record_id, build_synthetic_dataset)
 
     dashboard = build_dashboard_payload(
         clean_text(request.args.get("product")) or "All",
@@ -845,12 +884,12 @@ def api_export_analysis():
 
 @app.route("/api/reset", methods=["POST"])
 def api_reset():
-    """Restore the original 24 synthetic records and return refreshed dashboard data."""
+    """Restore the 60 synthetic records in PostgreSQL/CSV and return refreshed dashboard data."""
     payload = request.get_json(silent=True) or {}
     reset_csv_data()
     return jsonify(
         {
-            "message": "Demo dataset restored to the original 24 synthetic records.",
+            "message": "Demo dataset restored to the 60 synthetic records.",
             "dashboard": build_dashboard_payload(
                 clean_text(payload.get("product")) or "All",
                 clean_text(payload.get("machine")) or "All",
@@ -1096,6 +1135,20 @@ def run_streamlit_app():
         d_to = c5.text_input("Date To (YYYY-MM-DD)", value="", placeholder=max_d, key=f"{key_prefix}_to")
         return prod, mach, shift, d_from.strip(), d_to.strip()
 
+    def _style_chart(chart, height=280):
+        return (
+            chart.properties(height=height)
+            .configure_view(strokeWidth=0)
+            .configure_axis(
+                gridColor="#e2e8f0",
+                domainColor="#cbd5e1",
+                tickColor="#cbd5e1",
+                labelColor="#475569",
+                titleColor="#0f294a",
+            )
+            .configure_legend(labelColor="#1e293b", titleColor="#0f294a", orient="bottom")
+        )
+
     def _render_charts_block(payload, include_all_five=False):
         charts = payload["charts"]
         col_a, col_b = st.columns(2)
@@ -1108,17 +1161,45 @@ def run_streamlit_app():
             if df_time.empty:
                 st.info("No valid time-series measurements for selected filters.")
             else:
-                chart_t = (
+                avg_val = round(float(df_time["Intensity"].mean()), 2)
+                df_time["Average"] = avg_val
+                area = (
                     alt.Chart(df_time)
-                    .mark_line(point=True, color="#2563eb")
-                    .encode(
-                        x=alt.X("Date:N", title="Date"),
-                        y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(zero=True)),
-                        tooltip=["Date", "Intensity"],
+                    .mark_area(
+                        interpolate="monotone",
+                        line={"color": "#2563eb", "width": 3},
+                        color=alt.Gradient(
+                            gradient="linear",
+                            stops=[
+                                alt.GradientStop(color="rgba(37, 99, 235, 0.04)", offset=0),
+                                alt.GradientStop(color="rgba(37, 99, 235, 0.34)", offset=1),
+                            ],
+                            x1=1,
+                            x2=1,
+                            y1=1,
+                            y2=0,
+                        ),
                     )
-                    .properties(height=270)
+                    .encode(
+                        x=alt.X("Date:N", title="Date", axis=alt.Axis(labelAngle=-30)),
+                        y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(zero=True, padding=10)),
+                    )
                 )
-                st.altair_chart(chart_t, use_container_width=True)
+                points = (
+                    alt.Chart(df_time)
+                    .mark_circle(size=75, color="#1d4ed8", stroke="#ffffff", strokeWidth=1.5)
+                    .encode(
+                        x=alt.X("Date:N"),
+                        y=alt.Y("Intensity:Q"),
+                        tooltip=["Date", "Intensity", "Average"],
+                    )
+                )
+                avg_rule = (
+                    alt.Chart(pd.DataFrame({"Average": [avg_val]}))
+                    .mark_rule(strokeDash=[6, 4], color="#dc2626", strokeWidth=2)
+                    .encode(y="Average:Q", tooltip=[alt.Tooltip("Average:Q", title="Period Avg (kWh/u)")])
+                )
+                st.altair_chart(_style_chart(area + points + avg_rule, 280), use_container_width=True)
 
         with col_b:
             st.subheader("Machine-wise Energy Intensity")
@@ -1128,18 +1209,22 @@ def run_streamlit_app():
             if df_mach.empty:
                 st.info("No valid machine measurements available.")
             else:
-                chart_m = (
+                bars_m = (
                     alt.Chart(df_mach)
-                    .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
+                    .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=56)
                     .encode(
-                        x=alt.X("Machine:N"),
-                        y=alt.Y("Intensity:Q", title="kWh / Unit"),
+                        x=alt.X("Machine:N", axis=alt.Axis(labelAngle=0)),
+                        y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(padding=18)),
                         color=alt.Color("Machine:N", scale=alt.Scale(range=["#2563eb", "#0d9488"]), legend=None),
                         tooltip=["Machine", "Intensity"],
                     )
-                    .properties(height=270)
                 )
-                st.altair_chart(chart_m, use_container_width=True)
+                labels_m = (
+                    alt.Chart(df_mach)
+                    .mark_text(dy=-10, fontWeight="bold", color="#0f294a")
+                    .encode(x="Machine:N", y="Intensity:Q", text=alt.Text("Intensity:Q", format=".2f"))
+                )
+                st.altair_chart(_style_chart(bars_m + labels_m, 280), use_container_width=True)
 
         col_c, col_d = st.columns(2)
         with col_c:
@@ -1154,19 +1239,23 @@ def run_streamlit_app():
             if df_shift.empty:
                 st.info("No valid shift comparison data available.")
             else:
-                chart_s = (
+                bars_s = (
                     alt.Chart(df_shift)
-                    .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                    .mark_bar(cornerRadiusTopLeft=6, cornerRadiusTopRight=6)
                     .encode(
-                        x=alt.X("Product:N"),
+                        x=alt.X("Product:N", axis=alt.Axis(labelAngle=0)),
                         xOffset="Shift:N",
-                        y=alt.Y("Intensity:Q", title="kWh / Unit"),
+                        y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(padding=18)),
                         color=alt.Color("Shift:N", scale=alt.Scale(domain=["Morning", "Evening"], range=["#2563eb", "#0d9488"])),
                         tooltip=["Product", "Shift", "Intensity"],
                     )
-                    .properties(height=270)
                 )
-                st.altair_chart(chart_s, use_container_width=True)
+                labels_s = (
+                    alt.Chart(df_shift)
+                    .mark_text(dy=-9, fontWeight="bold", fontSize=11, color="#0f294a")
+                    .encode(x="Product:N", xOffset="Shift:N", y="Intensity:Q", text=alt.Text("Intensity:Q", format=".2f"))
+                )
+                st.altair_chart(_style_chart(bars_s + labels_s, 280), use_container_width=True)
 
         if include_all_five:
             with col_d:
@@ -1177,20 +1266,24 @@ def run_streamlit_app():
                 if df_prod.empty:
                     st.info("No valid product data available.")
                 else:
-                    chart_p = (
+                    bars_p = (
                         alt.Chart(df_prod)
-                        .mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5)
+                        .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=56)
                         .encode(
-                            x=alt.X("Product:N"),
-                            y=alt.Y("Intensity:Q", title="kWh / Unit"),
+                            x=alt.X("Product:N", axis=alt.Axis(labelAngle=0)),
+                            y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(padding=18)),
                             color=alt.Color("Product:N", scale=alt.Scale(range=["#0d9488", "#2563eb"]), legend=None),
                             tooltip=["Product", "Intensity"],
                         )
-                        .properties(height=270)
                     )
-                    st.altair_chart(chart_p, use_container_width=True)
+                    labels_p = (
+                        alt.Chart(df_prod)
+                        .mark_text(dy=-10, fontWeight="bold", color="#0f294a")
+                        .encode(x="Product:N", y="Intensity:Q", text=alt.Text("Intensity:Q", format=".2f"))
+                    )
+                    st.altair_chart(_style_chart(bars_p + labels_p, 280), use_container_width=True)
 
-            st.subheader("Energy Consumption vs Production (Valid Batches)")
+            st.subheader("Energy Consumption vs Production Efficiency (Bubble View)")
             scatter_rows = []
             for p_name, pts in [("Product A", charts["energy_vs_production"]["product_a"]), ("Product B", charts["energy_vs_production"]["product_b"])]:
                 for pt in pts:
@@ -1203,6 +1296,7 @@ def run_streamlit_app():
                             "Units": pt["x"],
                             "Energy (kWh)": pt["y"],
                             "Intensity (kWh/u)": pt["intensity"],
+                            "Status": pt["status"],
                         }
                     )
             df_sc = pd.DataFrame(scatter_rows)
@@ -1211,16 +1305,144 @@ def run_streamlit_app():
             else:
                 chart_sc = (
                     alt.Chart(df_sc)
-                    .mark_circle(size=95)
+                    .mark_point(filled=True, opacity=0.88)
                     .encode(
-                        x=alt.X("Units:Q", title="Units Produced"),
-                        y=alt.Y("Energy (kWh):Q", title="Energy Consumed (kWh)"),
+                        x=alt.X("Units:Q", title="Units Produced", scale=alt.Scale(zero=False, padding=15)),
+                        y=alt.Y("Energy (kWh):Q", title="Energy Consumed (kWh)", scale=alt.Scale(zero=False, padding=15)),
+                        size=alt.Size("Intensity (kWh/u):Q", title="Intensity (kWh/u)", scale=alt.Scale(range=[70, 420])),
                         color=alt.Color("Product:N", scale=alt.Scale(domain=["Product A", "Product B"], range=["#0d9488", "#2563eb"])),
-                        tooltip=["Record ID", "Product", "Machine", "Shift", "Units", "Energy (kWh)", "Intensity (kWh/u)"],
+                        shape=alt.Shape("Status:N", title="Batch Status"),
+                        tooltip=["Record ID", "Product", "Machine", "Shift", "Units", "Energy (kWh)", "Intensity (kWh/u)", "Status"],
                     )
-                    .properties(height=280)
                 )
-                st.altair_chart(chart_sc, use_container_width=True)
+                st.altair_chart(_style_chart(chart_sc, 320), use_container_width=True)
+
+            st.subheader("Daily Machine & Shift Intensity Heatmap (kWh/unit)")
+            heat_groups = {}
+            for r in payload["records"]:
+                if not r["is_valid_for_intensity"]:
+                    continue
+                key = (r["date"], f"{r['machine_id']} · {r['shift']}")
+                bucket = heat_groups.setdefault(key, {"energy": 0.0, "units": 0})
+                bucket["energy"] += r["energy_consumed"]
+                bucket["units"] += r["units_produced"]
+            heat_rows = [
+                {
+                    "Date": dt,
+                    "Lane": lane,
+                    "Energy (kWh)": round(vals["energy"], 2),
+                    "Units": vals["units"],
+                    "Intensity": round(vals["energy"] / vals["units"], 2),
+                }
+                for (dt, lane), vals in sorted(heat_groups.items())
+                if vals["units"] > 0
+            ]
+            df_heat = pd.DataFrame(heat_rows)
+            if df_heat.empty:
+                st.info("No valid records available for heatmap.")
+            else:
+                heat_rect = (
+                    alt.Chart(df_heat)
+                    .mark_rect(cornerRadius=5, stroke="#ffffff", strokeWidth=2)
+                    .encode(
+                        x=alt.X("Date:N", title="Date", axis=alt.Axis(labelAngle=-30)),
+                        y=alt.Y("Lane:N", title="Machine & Shift"),
+                        color=alt.Color("Intensity:Q", title="kWh / Unit", scale=alt.Scale(scheme="tealblues")),
+                        tooltip=["Date", "Lane", "Energy (kWh)", "Units", "Intensity"],
+                    )
+                )
+                heat_text = (
+                    alt.Chart(df_heat)
+                    .mark_text(fontSize=10, fontWeight="bold")
+                    .encode(
+                        x="Date:N",
+                        y="Lane:N",
+                        text=alt.Text("Intensity:Q", format=".1f"),
+                        color=alt.condition(
+                            alt.datum.Intensity > 6.5,
+                            alt.value("#ffffff"),
+                            alt.value("#0f172a"),
+                        ),
+                    )
+                )
+                st.altair_chart(_style_chart(heat_rect + heat_text, 240), use_container_width=True)
+
+            col_e1, col_e2 = st.columns(2)
+            with col_e1:
+                st.subheader("Valid Energy Share by Machine & Product")
+                mix_totals = {}
+                for r in payload["records"]:
+                    if r["is_valid_for_intensity"]:
+                        seg = f"{r['machine_id']} · {r['product']}"
+                        mix_totals[seg] = mix_totals.get(seg, 0.0) + r["energy_consumed"]
+                grand_total = sum(mix_totals.values())
+                df_mix = pd.DataFrame(
+                    [
+                        {
+                            "Segment": seg,
+                            "Energy (kWh)": round(val, 2),
+                            "Share (%)": round((val / grand_total) * 100, 1) if grand_total > 0 else 0.0,
+                        }
+                        for seg, val in sorted(mix_totals.items())
+                    ]
+                )
+                if df_mix.empty:
+                    st.info("No valid energy share data available.")
+                else:
+                    donut = (
+                        alt.Chart(df_mix)
+                        .mark_arc(innerRadius=58, outerRadius=105, cornerRadius=6, padAngle=0.03)
+                        .encode(
+                            theta=alt.Theta("Energy (kWh):Q"),
+                            color=alt.Color(
+                                "Segment:N",
+                                scale=alt.Scale(range=["#2563eb", "#0d9488", "#60a5fa", "#2dd4bf"]),
+                            ),
+                            tooltip=["Segment", "Energy (kWh)", "Share (%)"],
+                        )
+                    )
+                    st.altair_chart(_style_chart(donut, 270), use_container_width=True)
+
+            with col_e2:
+                st.subheader("Batch Quality & Anomaly Breakdown")
+                status_counts = {}
+                for r in payload["records"]:
+                    label = r["status"] or "Normal"
+                    status_counts[label] = status_counts.get(label, 0) + 1
+                df_st = pd.DataFrame(
+                    [{"Status": st_name, "Count": cnt} for st_name, cnt in status_counts.items()]
+                )
+                if df_st.empty:
+                    st.info("No batch status records available.")
+                else:
+                    status_palette = {
+                        "Normal": "#0d9488",
+                        "High Energy Intensity": "#dc2626",
+                        "Low Energy Intensity": "#2563eb",
+                        "Missing Data": "#d97706",
+                        "Zero Production": "#b91c1c",
+                        "Interval Mismatch": "#ea580c",
+                        "Invalid Data": "#7c3aed",
+                        "Insufficient Comparison Data": "#64748b",
+                    }
+                    domain_st = list(df_st["Status"])
+                    range_st = [status_palette.get(s, "#2563eb") for s in domain_st]
+                    bars_st = (
+                        alt.Chart(df_st)
+                        .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, size=24)
+                        .encode(
+                            y=alt.Y("Status:N", sort="-x", title=None),
+                            x=alt.X("Count:Q", title="Batches", scale=alt.Scale(padding=15)),
+                            color=alt.Color("Status:N", scale=alt.Scale(domain=domain_st, range=range_st), legend=None),
+                            tooltip=["Status", "Count"],
+                        )
+                    )
+                    labels_st = (
+                        alt.Chart(df_st)
+                        .mark_text(dx=10, fontWeight="bold", color="#0f294a")
+                        .encode(y=alt.Y("Status:N", sort="-x"), x="Count:Q", text="Count:Q")
+                    )
+                    st.altair_chart(_style_chart(bars_st + labels_st, 270), use_container_width=True)
 
     full_payload = build_dashboard_payload()
 
@@ -1242,10 +1464,13 @@ def run_streamlit_app():
             label_visibility="collapsed",
         )
         st.divider()
+        storage_info = get_storage_status()
+        db_icon = "🟢" if storage_info["connected"] else "🟡"
+        st.caption(f"{db_icon} Storage: {storage_info['backend']}")
         st.caption(f"Records: {len(full_payload['records'])} | Flagged: {full_payload['kpis']['total_flagged']}")
         if st.button("Reset Demo Data", use_container_width=True):
             reset_csv_data()
-            st.success("Restored original 24 synthetic records.")
+            st.success("Restored 60 synthetic records.")
             st.rerun()
 
     st.title(f"{nav_choice}")
@@ -1297,7 +1522,7 @@ def run_streamlit_app():
 
     # 2. ENERGY CALCULATOR
     elif nav_choice == "Energy Calculator":
-        st.info("Use **Calculate** to preview the formula and anomaly check without saving, or **Save Record** to append to manufacturing.csv.")
+        st.info("Use **Calculate** to preview the formula and anomaly check without saving, or **Save Record** to persist to PostgreSQL (or CSV fallback).")
 
         preset_cols = st.columns(7)
         presets = [
@@ -1414,18 +1639,13 @@ def run_streamlit_app():
                 st.error(err)
             else:
                 df = load_csv_data()
-                next_num = len(df) + 1
-                existing_ids = set(df["Record ID"].astype(str).tolist())
-                while f"R{next_num:02d}" in existing_ids:
-                    next_num += 1
-                new_id = f"R{next_num:02d}"
+                new_id = generate_next_record_id(df)
                 row_dict["Record ID"] = new_id
-                df = pd.concat([df, pd.DataFrame([row_dict], columns=CSV_COLUMNS)], ignore_index=True)
-                df.to_csv(CSV_FILE, index=False)
+                insert_record(CSV_FILE, row_dict, build_synthetic_dataset)
                 _, all_recs = get_evaluated_dataset()
                 saved_rec = next(r for r in all_recs if r["record_id"] == new_id)
                 st.session_state["calc_preview"] = (saved_rec, False)
-                st.success(f"Record {new_id} saved to manufacturing.csv.")
+                st.success(f"Record {new_id} saved.")
 
         if "calc_preview" in st.session_state:
             rec, is_prev = st.session_state["calc_preview"]
@@ -1501,8 +1721,6 @@ def run_streamlit_app():
                 upd_btn = st.form_submit_button("Save Changes", type="primary")
 
                 if upd_btn:
-                    df = load_csv_data()
-                    idx = df.index[df["Record ID"] == sel_id].tolist()[0]
                     merged = {
                         "date": sel_rec["date"],
                         "machine_id": sel_rec["machine_id"],
@@ -1523,16 +1741,12 @@ def run_streamlit_app():
                         st.error(err)
                     else:
                         row_dict["Record ID"] = sel_id
-                        for col in CSV_COLUMNS:
-                            df.at[idx, col] = row_dict[col]
-                        df.to_csv(CSV_FILE, index=False)
+                        update_record_in_store(CSV_FILE, sel_id, row_dict, build_synthetic_dataset)
                         st.success(f"Record {sel_id} updated.")
                         st.rerun()
 
             if st.button(f"Delete Record {sel_id}", type="secondary"):
-                df = load_csv_data()
-                df = df[df["Record ID"] != sel_id]
-                df.to_csv(CSV_FILE, index=False)
+                delete_record_in_store(CSV_FILE, sel_id, build_synthetic_dataset)
                 st.success(f"Record {sel_id} deleted.")
                 st.rerun()
 
@@ -1574,10 +1788,11 @@ def run_streamlit_app():
             if st.form_submit_button("Update Maintenance", type="primary"):
                 df = load_csv_data()
                 idx = df.index[df["Record ID"] == m_sel].tolist()[0]
-                df.at[idx, "Maintenance status"] = new_ms
-                df.at[idx, "Maintenance date"] = new_md.strip()
-                df.at[idx, "Maintenance description"] = new_desc.strip()
-                df.to_csv(CSV_FILE, index=False)
+                row_dict = df.loc[idx].to_dict()
+                row_dict["Maintenance status"] = new_ms
+                row_dict["Maintenance date"] = new_md.strip()
+                row_dict["Maintenance description"] = new_desc.strip()
+                update_record_in_store(CSV_FILE, m_sel, row_dict, build_synthetic_dataset)
                 st.success(f"Maintenance log updated for {m_sel}.")
                 st.rerun()
 
