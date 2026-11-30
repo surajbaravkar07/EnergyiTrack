@@ -19,7 +19,7 @@ app = Flask(__name__)
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CSV_FILE = os.path.join(BASE_DIR, "manufacturing.csv")
 
-ALLOWED_MACHINES = ["M1", "M2"]
+ALLOWED_MACHINES = ["M1", "M2", "M3", "M4"]
 ALLOWED_PRODUCTS = ["Product A", "Product B"]
 ALLOWED_SHIFTS = ["Morning", "Evening"]
 ALLOWED_MAINTENANCE = ["Normal", "Recently Serviced", "Maintenance Required"]
@@ -92,55 +92,73 @@ def format_number(value):
 
 
 def build_synthetic_dataset():
-    """Create 60 rich synthetic records across 15 days, 2 machines, 2 products, and 2 shifts."""
+    """Create 90 rich synthetic records across 15 days, 4 machines (M1-M4), 2 products, and 2 shifts."""
     raw_specs = [
         # Day 1: 2026-11-11
         ("2026-11-11", "M1", "Product A", "Morning", 96, 24, "Normal", "", "", None),
         ("2026-11-11", "M2", "Product B", "Morning", 162, 28, "Normal", "", "", None),
+        ("2026-11-11", "M3", "Product A", "Morning", 118, 26, "Normal", "", "", None),
+        ("2026-11-11", "M4", "Product B", "Morning", 158, 30, "Normal", "", "", None),
         ("2026-11-11", "M1", "Product B", "Evening", 210, 32, "Normal", "", "", None),
-        ("2026-11-11", "M2", "Product A", "Evening", 118, 25, "Normal", "", "", None),
+        ("2026-11-11", "M4", "Product A", "Evening", 122, 28, "Normal", "", "", None),
         # Day 2: 2026-11-12
         ("2026-11-12", "M1", "Product A", "Morning", 132, 32, "Normal", "", "", None),
         ("2026-11-12", "M2", "Product B", "Morning", 198, 34, "Normal", "", "", None),
+        ("2026-11-12", "M3", "Product B", "Evening", 246, 34, "Maintenance Required", "2026-11-12", "Drive belt tensioning", None),
+        ("2026-11-12", "M4", "Product A", "Morning", 130, 36, "Normal", "", "", None),
         ("2026-11-12", "M1", "Product B", "Evening", 190, 28, "Recently Serviced", "2026-11-12", "Bearing lubrication", None),
         ("2026-11-12", "M2", "Product A", "Evening", 152, 31, "Normal", "", "", None),
         # Day 3: 2026-11-13
         ("2026-11-13", "M1", "Product A", "Morning", 156, 40, "Recently Serviced", "2026-11-13", "Calibrated flow meter", None),
         ("2026-11-13", "M2", "Product B", "Morning", 134, 22, "Normal", "", "", None),
+        ("2026-11-13", "M3", "Product A", "Evening", 172, 32, "Normal", "", "", None),
+        ("2026-11-13", "M4", "Product B", "Evening", 214, 36, "Normal", "", "", None),
         ("2026-11-13", "M1", "Product B", "Evening", 248, 36, "Normal", "", "", None),
         ("2026-11-13", "M2", "Product A", "Evening", 178, 36, "Normal", "", "", None),
         # Day 4: 2026-11-14
         ("2026-11-14", "M1", "Product A", "Morning", 118, 28, "Normal", "", "", None),
         # Intentional Test Case: Missing energy reading
         ("2026-11-14", "M2", "Product A", "Morning", "", 28, "Normal", "", "", None),
+        ("2026-11-14", "M3", "Product B", "Morning", 204, 32, "Normal", "", "", None),
+        ("2026-11-14", "M4", "Product A", "Evening", 148, 34, "Recently Serviced", "2026-11-14", "Eco inverter tune", None),
         ("2026-11-14", "M1", "Product B", "Evening", 276, 40, "Normal", "", "", None),
         ("2026-11-14", "M2", "Product B", "Evening", 212, 32, "Normal", "", "", None),
         # Day 5: 2026-11-15
         ("2026-11-15", "M1", "Product A", "Morning", 184, 44, "Normal", "", "", None),
         ("2026-11-15", "M2", "Product B", "Morning", 188, 30, "Maintenance Required", "2026-11-15", "Heater coil check", None),
+        ("2026-11-15", "M3", "Product A", "Morning", 142, 30, "Normal", "", "", None),
+        ("2026-11-15", "M4", "Product B", "Morning", 218, 42, "Normal", "", "", None),
         ("2026-11-15", "M1", "Product B", "Evening", 166, 24, "Normal", "", "", None),
         ("2026-11-15", "M2", "Product A", "Evening", 206, 42, "Normal", "", "", None),
         # Day 6: 2026-11-16
         ("2026-11-16", "M1", "Product A", "Morning", 146, 36, "Normal", "", "", None),
         # Intentional Test Case: Mismatched time interval
         ("2026-11-16", "M2", "Product B", "Morning", 152, 26, "Normal", "", "", ("2026-11-16 08:00", "2026-11-16 15:00")),
+        ("2026-11-16", "M3", "Product B", "Evening", 292, 40, "Normal", "", "", None),
+        ("2026-11-16", "M4", "Product A", "Morning", 162, 44, "Normal", "", "", None),
         ("2026-11-16", "M1", "Product B", "Evening", 298, 44, "Recently Serviced", "2026-11-16", "Valve seal replacement", None),
         ("2026-11-16", "M2", "Product A", "Evening", 142, 30, "Normal", "", "", None),
         # Day 7: 2026-11-17
         ("2026-11-17", "M2", "Product A", "Morning", 198, 48, "Normal", "", "", None),
         ("2026-11-17", "M1", "Product B", "Morning", 214, 38, "Normal", "", "", None),
+        ("2026-11-17", "M3", "Product A", "Evening", 192, 36, "Normal", "", "", None),
+        ("2026-11-17", "M4", "Product B", "Evening", 268, 44, "Normal", "", "", None),
         ("2026-11-17", "M2", "Product B", "Evening", 315, 46, "Normal", "", "", None),
         # Intentional Test Case: Missing production count
         ("2026-11-17", "M1", "Product A", "Evening", 132, "", "Normal", "", "", None),
         # Day 8: 2026-11-18
         ("2026-11-18", "M1", "Product A", "Morning", 76, 18, "Normal", "", "", None),
         ("2026-11-18", "M2", "Product B", "Morning", 256, 45, "Normal", "", "", None),
+        ("2026-11-18", "M3", "Product B", "Morning", 224, 35, "Normal", "", "", None),
+        ("2026-11-18", "M4", "Product A", "Evening", 174, 40, "Normal", "", "", None),
         # Intentional Test Case: Unusually high energy intensity (304 / 32 = 9.5 kWh/unit)
         ("2026-11-18", "M2", "Product B", "Evening", 304, 32, "Maintenance Required", "2026-11-18", "Compressor overload", None),
         ("2026-11-18", "M1", "Product A", "Evening", 168, 34, "Normal", "", "", None),
         # Day 9: 2026-11-19
         ("2026-11-19", "M2", "Product A", "Morning", 140, 34, "Recently Serviced", "2026-11-19", "Compressor overhaul", None),
         ("2026-11-19", "M1", "Product B", "Morning", 174, 30, "Normal", "", "", None),
+        ("2026-11-19", "M3", "Product A", "Morning", 158, 34, "Normal", "", "", None),
+        ("2026-11-19", "M4", "Product B", "Morning", 196, 38, "Recently Serviced", "2026-11-19", "Thermal pad swap", None),
         ("2026-11-19", "M2", "Product B", "Evening", 264, 38, "Normal", "", "", None),
         # Intentional Test Case: Zero production
         ("2026-11-19", "M1", "Product A", "Evening", 42, 0, "Maintenance Required", "2026-11-19", "Feeder motor stall", None),
@@ -148,23 +166,33 @@ def build_synthetic_dataset():
         ("2026-11-20", "M1", "Product A", "Morning", 100, 25, "Normal", "", "", None),
         # Intentional Test Case: Unusually low energy intensity (84 / 35 = 2.4 kWh/unit)
         ("2026-11-20", "M2", "Product A", "Morning", 84, 35, "Recently Serviced", "2026-11-20", "Sensor recalibration", None),
+        # Intentional Test Case: Mismatched time interval on M3
+        ("2026-11-20", "M3", "Product B", "Morning", 180, 28, "Normal", "", "", ("2026-11-20 08:00", "2026-11-20 14:30")),
+        ("2026-11-20", "M4", "Product B", "Evening", 232, 38, "Normal", "", "", None),
         ("2026-11-20", "M1", "Product B", "Evening", 162, 24, "Normal", "", "", None),
         ("2026-11-20", "M2", "Product A", "Evening", 114, 24, "Normal", "", "", None),
         # Day 11: 2026-11-21
         ("2026-11-21", "M1", "Product A", "Morning", 148, 38, "Recently Serviced", "2026-11-20", "Lubrication", None),
         ("2026-11-21", "M2", "Product B", "Morning", 142, 24, "Normal", "", "", None),
+        # Intentional Test Case: Unusually high energy intensity on M3 (288 / 30 = 9.6 kWh/unit)
+        ("2026-11-21", "M3", "Product B", "Evening", 288, 30, "Maintenance Required", "2026-11-21", "Cooling fan fault", None),
+        ("2026-11-21", "M4", "Product A", "Morning", 146, 40, "Normal", "", "", None),
         ("2026-11-21", "M1", "Product B", "Evening", 232, 34, "Normal", "", "", None),
         ("2026-11-21", "M2", "Product A", "Evening", 164, 34, "Normal", "", "", None),
         # Day 12: 2026-11-22
         ("2026-11-22", "M1", "Product A", "Morning", 92, 22, "Normal", "", "", None),
         # Intentional Test Case: Mismatched time interval
         ("2026-11-22", "M2", "Product B", "Morning", 120, 20, "Normal", "", "", ("2026-11-22 08:00", "2026-11-22 15:00")),
+        ("2026-11-22", "M3", "Product A", "Evening", 148, 28, "Recently Serviced", "2026-11-22", "Fan replacement", None),
+        ("2026-11-22", "M4", "Product B", "Morning", 238, 46, "Normal", "", "", None),
         ("2026-11-22", "M1", "Product B", "Evening", 204, 30, "Recently Serviced", "2026-11-21", "Lubrication", None),
         ("2026-11-22", "M2", "Product A", "Evening", 184, 38, "Recently Serviced", "2026-11-22", "Belt alignment", None),
         # Day 13: 2026-11-23
         # Intentional Test Case: Missing energy reading
         ("2026-11-23", "M2", "Product A", "Morning", "", 25, "Normal", "", "", None),
         ("2026-11-23", "M1", "Product B", "Morning", 208, 36, "Normal", "", "", None),
+        ("2026-11-23", "M3", "Product B", "Morning", 190, 30, "Normal", "", "", None),
+        ("2026-11-23", "M4", "Product A", "Evening", 156, 36, "Normal", "", "", None),
         ("2026-11-23", "M2", "Product B", "Evening", 152, 22, "Normal", "", "", None),
         # Intentional Test Case: Missing production count
         ("2026-11-23", "M1", "Product A", "Evening", 120, "", "Normal", "", "", None),
@@ -173,12 +201,16 @@ def build_synthetic_dataset():
         ("2026-11-24", "M2", "Product A", "Morning", 176, 22, "Maintenance Required", "2026-11-24", "Motor inspection", None),
         # Intentional Test Case: Unusually low energy intensity (66 / 22 = 3.0 kWh/unit vs baseline ~5.8)
         ("2026-11-24", "M1", "Product B", "Morning", 66, 22, "Recently Serviced", "2026-11-23", "Filter replacement", None),
+        ("2026-11-24", "M3", "Product A", "Morning", 136, 30, "Normal", "", "", None),
+        ("2026-11-24", "M4", "Product B", "Evening", 254, 42, "Normal", "", "", None),
         ("2026-11-24", "M2", "Product B", "Evening", 198, 29, "Normal", "", "", None),
         # Intentional Test Case: Zero production
         ("2026-11-24", "M1", "Product A", "Evening", 40, 0, "Maintenance Required", "2026-11-24", "Conveyor jam check", None),
         # Day 15: 2026-11-25
         ("2026-11-25", "M2", "Product A", "Morning", 204, 52, "Normal", "", "", None),
         ("2026-11-25", "M1", "Product B", "Morning", 272, 48, "Normal", "", "", None),
+        ("2026-11-25", "M3", "Product B", "Evening", 268, 37, "Normal", "", "", None),
+        ("2026-11-25", "M4", "Product A", "Morning", 168, 46, "Recently Serviced", "2026-11-25", "Precision bearing tune", None),
         ("2026-11-25", "M2", "Product B", "Evening", 326, 50, "Normal", "", "", None),
         ("2026-11-25", "M1", "Product A", "Evening", 182, 40, "Normal", "", "", None),
     ]
@@ -458,7 +490,7 @@ def validate_manual_payload(payload):
         return None, "Invalid date format. Please use YYYY-MM-DD."
 
     if machine_id not in ALLOWED_MACHINES:
-        return None, "Please select a valid Machine ID (M1 or M2)."
+        return None, "Please select a valid Machine ID (M1, M2, M3, or M4)."
     if product not in ALLOWED_PRODUCTS:
         return None, "Please select a valid Product (Product A or Product B)."
     if shift not in ALLOWED_SHIFTS:
@@ -884,12 +916,12 @@ def api_export_analysis():
 
 @app.route("/api/reset", methods=["POST"])
 def api_reset():
-    """Restore the 60 synthetic records in PostgreSQL/CSV and return refreshed dashboard data."""
+    """Restore the 90 synthetic records in PostgreSQL/CSV and return refreshed dashboard data."""
     payload = request.get_json(silent=True) or {}
     reset_csv_data()
     return jsonify(
         {
-            "message": "Demo dataset restored to the 60 synthetic records.",
+            "message": "Demo dataset restored to the 90 synthetic records.",
             "dashboard": build_dashboard_payload(
                 clean_text(payload.get("product")) or "All",
                 clean_text(payload.get("machine")) or "All",
@@ -1211,11 +1243,18 @@ def run_streamlit_app():
             else:
                 bars_m = (
                     alt.Chart(df_mach)
-                    .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=56)
+                    .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=48)
                     .encode(
                         x=alt.X("Machine:N", axis=alt.Axis(labelAngle=0)),
                         y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(padding=18)),
-                        color=alt.Color("Machine:N", scale=alt.Scale(range=["#2563eb", "#0d9488"]), legend=None),
+                        color=alt.Color(
+                            "Machine:N",
+                            scale=alt.Scale(
+                                domain=["M1", "M2", "M3", "M4"],
+                                range=["#2563eb", "#0d9488", "#f59e0b", "#6366f1"],
+                            ),
+                            legend=None,
+                        ),
                         tooltip=["Machine", "Intensity"],
                     )
                 )
@@ -1365,7 +1404,7 @@ def run_streamlit_app():
                         ),
                     )
                 )
-                st.altair_chart(_style_chart(heat_rect + heat_text, 240), use_container_width=True)
+                st.altair_chart(_style_chart(heat_rect + heat_text, 310), use_container_width=True)
 
             col_e1, col_e2 = st.columns(2)
             with col_e1:
@@ -1396,7 +1435,18 @@ def run_streamlit_app():
                             theta=alt.Theta("Energy (kWh):Q"),
                             color=alt.Color(
                                 "Segment:N",
-                                scale=alt.Scale(range=["#2563eb", "#0d9488", "#60a5fa", "#2dd4bf"]),
+                                scale=alt.Scale(
+                                    range=[
+                                        "#2563eb",
+                                        "#60a5fa",
+                                        "#0d9488",
+                                        "#2dd4bf",
+                                        "#f59e0b",
+                                        "#fbbf24",
+                                        "#6366f1",
+                                        "#a5b4fc",
+                                    ]
+                                ),
                             ),
                             tooltip=["Segment", "Energy (kWh)", "Share (%)"],
                         )
@@ -1470,7 +1520,7 @@ def run_streamlit_app():
         st.caption(f"Records: {len(full_payload['records'])} | Flagged: {full_payload['kpis']['total_flagged']}")
         if st.button("Reset Demo Data", use_container_width=True):
             reset_csv_data()
-            st.success("Restored 60 synthetic records.")
+            st.success("Restored 90 synthetic records.")
             st.rerun()
 
     st.title(f"{nav_choice}")

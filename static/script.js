@@ -299,7 +299,7 @@ function renderOverviewCharts(data) {
                 {
                     label: "Energy Intensity (kWh/unit)",
                     data: machineVals,
-                    backgroundColor: [COLOR_BLUE, COLOR_TEAL],
+                    backgroundColor: [COLOR_BLUE, COLOR_TEAL, "#f59e0b", "#6366f1"],
                     borderRadius: 6,
                 },
             ],
@@ -768,7 +768,7 @@ function renderAnalyticsCharts(data) {
                 {
                     label: "Energy Intensity (kWh/unit)",
                     data: machVals,
-                    backgroundColor: [COLOR_BLUE, COLOR_TEAL],
+                    backgroundColor: [COLOR_BLUE, COLOR_TEAL, "#f59e0b", "#6366f1"],
                     borderRadius: 6,
                 },
             ],

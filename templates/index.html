@@ -62,7 +62,7 @@
             <div class="sidebar-footer">
                 <div class="dataset-note">
                     <strong>Synthetic Demo Dataset</strong>
-                    <span>24 initial records · M1 &amp; M2 · CSV storage</span>
+                    <span>90 initial records · M1–M4 · PostgreSQL / CSV</span>
                 </div>
                 <button type="button" id="sidebar-reset-btn" class="btn-sidebar-reset">
                     <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
@@ -116,6 +116,8 @@
                                     <option value="All">All Machines</option>
                                     <option value="M1">M1</option>
                                     <option value="M2">M2</option>
+                                    <option value="M3">M3</option>
+                                    <option value="M4">M4</option>
                                 </select>
                             </div>
                             <div class="field-group">
@@ -203,7 +205,7 @@
                             <div class="card-head-row">
                                 <div>
                                     <h3>Machine-wise Intensity</h3>
-                                    <p class="card-sub">M1 vs M2 (kWh/unit)</p>
+                                    <p class="card-sub">M1 – M4 (kWh/unit)</p>
                                 </div>
                             </div>
                             <div class="chart-box">
@@ -300,6 +302,8 @@
                                     <select id="calc-machine">
                                         <option value="M1">M1</option>
                                         <option value="M2">M2</option>
+                                        <option value="M3">M3</option>
+                                        <option value="M4">M4</option>
                                     </select>
                                 </div>
                                 <div class="field-group">
@@ -403,6 +407,8 @@
                                 <option value="All">All Machines</option>
                                 <option value="M1">M1</option>
                                 <option value="M2">M2</option>
+                                <option value="M3">M3</option>
+                                <option value="M4">M4</option>
                             </select>
                             <select id="rec-filter-shift">
                                 <option value="All">All Shifts</option>
@@ -477,6 +483,8 @@
                                     <option value="All">All Machines</option>
                                     <option value="M1">M1</option>
                                     <option value="M2">M2</option>
+                                    <option value="M3">M3</option>
+                                    <option value="M4">M4</option>
                                 </select>
                             </div>
                             <div class="field-group">
@@ -516,7 +524,7 @@
                             <div class="card-head-row">
                                 <div>
                                     <h3>Machine-wise Energy Intensity</h3>
-                                    <p class="card-sub">Weighted kWh/unit for M1 and M2</p>
+                                    <p class="card-sub">Weighted kWh/unit across M1–M4</p>
                                 </div>
                             </div>
                             <div class="chart-box">
@@ -725,6 +733,8 @@
                         <select id="edit-machine">
                             <option value="M1">M1</option>
                             <option value="M2">M2</option>
+                            <option value="M3">M3</option>
+                            <option value="M4">M4</option>
                         </select>
                     </div>
                     <div class="field-group">
