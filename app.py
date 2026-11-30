@@ -555,8 +555,38 @@ def get_evaluated_dataset():
     return df, all_records
 
 
+def parse_filter_bound(value):
+    """Parse a date or datetime filter string into (parsed_datetime, has_time)."""
+    text = clean_text(value)
+    if not text:
+        return None, False
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt), True
+        except ValueError:
+            continue
+    for fmt in ("%Y-%m-%d", "%Y/%m/%d", "%d-%m-%Y", "%d/%m/%Y"):
+        try:
+            return datetime.strptime(text, fmt), False
+        except ValueError:
+            continue
+    return None, False
+
+
+def _record_calendar_date(rec):
+    """Extract the record's calendar date from Date or energy_interval_start."""
+    rec_dt, _ = parse_filter_bound(rec.get("date"))
+    if rec_dt:
+        return rec_dt.date()
+    start_dt = parse_timestamp(rec.get("energy_interval_start"))
+    return start_dt.date() if start_dt else None
+
+
 def filter_records(records, product="All", machine="All", shift="All", date_from="", date_to=""):
-    """Apply Product, Machine, Shift, and Date Range filters without changing baselines."""
+    """Apply Product, Machine, Shift, and Date/Interval Range filters without changing baselines."""
+    from_dt, from_has_time = parse_filter_bound(date_from)
+    to_dt, to_has_time = parse_filter_bound(date_to)
+
     result = []
     for r in records:
         if product != "All" and r["product"] != product:
@@ -565,10 +595,25 @@ def filter_records(records, product="All", machine="All", shift="All", date_from
             continue
         if shift != "All" and r["shift"] != shift:
             continue
-        if date_from and r["date"] < date_from:
-            continue
-        if date_to and r["date"] > date_to:
-            continue
+
+        rec_date = _record_calendar_date(r)
+        e_start_dt = parse_timestamp(r.get("energy_interval_start"))
+        e_end_dt = parse_timestamp(r.get("energy_interval_end"))
+
+        if from_dt:
+            if from_has_time and e_start_dt and e_end_dt:
+                if e_end_dt <= from_dt:
+                    continue
+            elif not rec_date or rec_date < from_dt.date():
+                continue
+
+        if to_dt:
+            if to_has_time and e_start_dt:
+                if e_start_dt > to_dt:
+                    continue
+            elif not rec_date or rec_date > to_dt.date():
+                continue
+
         result.append(r)
     return result
 
@@ -1157,15 +1202,42 @@ def run_streamlit_app():
         return ", ".join(statuses) if statuses else "Normal"
 
     def _render_filter_bar(key_prefix, full_payload):
-        min_d = full_payload["filters"]["min_date"] or "2026-11-20"
-        max_d = full_payload["filters"]["max_date"] or "2026-11-30"
+        min_parsed, _ = parse_filter_bound(full_payload["filters"]["min_date"])
+        max_parsed, _ = parse_filter_bound(full_payload["filters"]["max_date"])
+        min_dt = min_parsed.date() if min_parsed else datetime(2026, 11, 11).date()
+        max_dt = max_parsed.date() if max_parsed else datetime(2026, 11, 25).date()
+        if min_dt > max_dt:
+            min_dt, max_dt = max_dt, min_dt
+
         c1, c2, c3, c4, c5 = st.columns(5)
         prod = c1.selectbox("Product", ["All"] + ALLOWED_PRODUCTS, key=f"{key_prefix}_prod")
         mach = c2.selectbox("Machine", ["All"] + ALLOWED_MACHINES, key=f"{key_prefix}_mach")
         shift = c3.selectbox("Shift", ["All"] + ALLOWED_SHIFTS, key=f"{key_prefix}_shift")
-        d_from = c4.text_input("Date From (YYYY-MM-DD)", value="", placeholder=min_d, key=f"{key_prefix}_from")
-        d_to = c5.text_input("Date To (YYYY-MM-DD)", value="", placeholder=max_d, key=f"{key_prefix}_to")
-        return prod, mach, shift, d_from.strip(), d_to.strip()
+        d_from = c4.date_input(
+            "Date From",
+            value=None,
+            min_value=min_dt,
+            max_value=max_dt,
+            format="YYYY-MM-DD",
+            key=f"{key_prefix}_date_from",
+        )
+        d_to = c5.date_input(
+            "Date To",
+            value=None,
+            min_value=min_dt,
+            max_value=max_dt,
+            format="YYYY-MM-DD",
+            key=f"{key_prefix}_date_to",
+        )
+        if d_from and d_to and d_from > d_to:
+            st.warning("'Date From' is after 'Date To'. Please select a valid date range.")
+        return (
+            prod,
+            mach,
+            shift,
+            d_from.strftime("%Y-%m-%d") if d_from else "",
+            d_to.strftime("%Y-%m-%d") if d_to else "",
+        )
 
     def _style_chart(chart, height=280):
         return (
