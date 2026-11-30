@@ -899,14 +899,16 @@ def run_streamlit_app():
         [data-testid="stMain"] h3 {
             color: #0f294a !important;
         }
-        [data-testid="stMain"] p,
+        [data-testid="stMain"] p:not(button p):not([role="alert"] p),
         [data-testid="stMain"] label,
         [data-testid="stMain"] [data-testid="stCaptionContainer"] {
             color: #1e293b !important;
         }
         [data-testid="stMain"] input,
         [data-testid="stMain"] select,
-        [data-testid="stMain"] [data-baseweb="select"] > div {
+        [data-testid="stMain"] [data-baseweb="input"] > div,
+        [data-testid="stMain"] [data-baseweb="select"] > div,
+        [data-testid="stMain"] [data-baseweb="select"] > div > div {
             background-color: #ffffff !important;
             color: #0f172a !important;
         }
@@ -917,6 +919,89 @@ def run_streamlit_app():
         [data-testid="stMain"] [data-baseweb="select"] svg {
             fill: #475569 !important;
             color: #475569 !important;
+        }
+        [data-testid="stMain"] [data-testid="stButton"] button,
+        [data-testid="stMain"] [data-testid="stDownloadButton"] button,
+        [data-testid="stMain"] [data-testid="stFormSubmitButton"] button,
+        [data-testid="stMain"] button[kind="secondary"],
+        [data-testid="stMain"] button[kind="secondaryFormSubmit"] {
+            background-color: #ffffff !important;
+            color: #0f294a !important;
+            border: 1px solid #cbd5e1 !important;
+        }
+        [data-testid="stMain"] [data-testid="stButton"] button *,
+        [data-testid="stMain"] [data-testid="stDownloadButton"] button *,
+        [data-testid="stMain"] [data-testid="stFormSubmitButton"] button *,
+        [data-testid="stMain"] button[kind="secondary"] *,
+        [data-testid="stMain"] button[kind="secondaryFormSubmit"] * {
+            color: #0f294a !important;
+        }
+        [data-testid="stMain"] [data-testid="stButton"] button:hover,
+        [data-testid="stMain"] [data-testid="stDownloadButton"] button:hover,
+        [data-testid="stMain"] [data-testid="stFormSubmitButton"] button:hover,
+        [data-testid="stMain"] button[kind="secondary"]:hover,
+        [data-testid="stMain"] button[kind="secondaryFormSubmit"]:hover {
+            background-color: #eff6ff !important;
+            border-color: #2563eb !important;
+            color: #1d4ed8 !important;
+        }
+        [data-testid="stMain"] [data-testid="stButton"] button:hover *,
+        [data-testid="stMain"] [data-testid="stDownloadButton"] button:hover *,
+        [data-testid="stMain"] [data-testid="stFormSubmitButton"] button:hover *,
+        [data-testid="stMain"] button[kind="secondary"]:hover *,
+        [data-testid="stMain"] button[kind="secondaryFormSubmit"]:hover * {
+            color: #1d4ed8 !important;
+        }
+        [data-testid="stMain"] button[kind="primary"],
+        [data-testid="stMain"] button[kind="primaryFormSubmit"],
+        [data-testid="stMain"] button[data-testid*="primary"] {
+            background-color: #2563eb !important;
+            color: #ffffff !important;
+            border: 1px solid #1d4ed8 !important;
+        }
+        [data-testid="stMain"] button[kind="primary"] *,
+        [data-testid="stMain"] button[kind="primaryFormSubmit"] *,
+        [data-testid="stMain"] button[data-testid*="primary"] * {
+            color: #ffffff !important;
+        }
+        [data-testid="stMain"] button[kind="primary"]:hover,
+        [data-testid="stMain"] button[kind="primaryFormSubmit"]:hover,
+        [data-testid="stMain"] button[data-testid*="primary"]:hover {
+            background-color: #1d4ed8 !important;
+            border-color: #1e40af !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Info"]) {
+            background-color: #eff6ff !important;
+            border: 1px solid #bfdbfe !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Info"]) * {
+            color: #1e3a8a !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Success"]) {
+            background-color: #f0fdf4 !important;
+            border: 1px solid #bbf7d0 !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Success"]) * {
+            color: #166534 !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Warning"]) {
+            background-color: #fffbeb !important;
+            border: 1px solid #fde68a !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Warning"]) * {
+            color: #92400e !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Error"]) {
+            background-color: #fef2f2 !important;
+            border: 1px solid #fecaca !important;
+        }
+        [data-testid="stMain"] [data-testid="stAlert"] div[role="alert"]:has([data-testid*="Error"]) * {
+            color: #991b1b !important;
+        }
+        [data-testid="stMain"] [data-testid="stForm"] {
+            background-color: #ffffff !important;
+            border: 1px solid #e2e8f0 !important;
+            border-radius: 10px !important;
         }
         [data-testid="stSidebar"],
         [data-testid="stSidebar"] > div {
