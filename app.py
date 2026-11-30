@@ -1,0 +1,868 @@
+from datetime import datetime, timedelta
+import io
+import os
+import pandas as pd
+from flask import Flask, Response, jsonify, render_template, request
+
+app = Flask(__name__)
+
+# Path to the CSV file storing all manufacturing and maintenance records
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CSV_FILE = os.path.join(BASE_DIR, "manufacturing.csv")
+
+# Ordered column names for manufacturing.csv
+CSV_COLUMNS = [
+    "Record ID",
+    "Date",
+    "Machine ID",
+    "Product",
+    "Shift",
+    "Energy interval start",
+    "Energy interval end",
+    "Production interval start",
+    "Production interval end",
+    "Energy consumed (kWh)",
+    "Units produced",
+    "Maintenance status",
+    "Maintenance date",
+    "Maintenance description",
+]
+
+ALLOWED_MACHINES = ["M1", "M2"]
+ALLOWED_PRODUCTS = ["Product A", "Product B"]
+ALLOWED_SHIFTS = ["Morning", "Evening"]
+ALLOWED_MAINTENANCE = ["Normal", "Recently Serviced", "Maintenance Required"]
+
+DATETIME_FORMAT = "%Y-%m-%d %H:%M"
+
+
+def get_shift_bounds(date_str, shift):
+    """Return expected (start_dt, end_dt) for Morning (08:00-16:00) or Evening (16:00-next day 00:00)."""
+    base_date = datetime.strptime(date_str, "%Y-%m-%d")
+    if shift == "Morning":
+        start_dt = base_date.replace(hour=8, minute=0)
+        end_dt = base_date.replace(hour=16, minute=0)
+    elif shift == "Evening":
+        start_dt = base_date.replace(hour=16, minute=0)
+        # Evening shift ends at midnight (00:00 of the next calendar day)
+        end_dt = (base_date + timedelta(days=1)).replace(hour=0, minute=0)
+    else:
+        return None, None
+    return start_dt, end_dt
+
+
+def parse_timestamp(value):
+    """Parse a timestamp string in YYYY-MM-DD HH:MM or YYYY-MM-DDTHH:MM format."""
+    if value is None:
+        return None
+    text = str(value).strip()
+    if not text or text.lower() == "nan":
+        return None
+    for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+        try:
+            return datetime.strptime(text, fmt)
+        except ValueError:
+            continue
+    return None
+
+
+def parse_optional_number(value):
+    """Return (status, parsed_float) where status is 'missing', 'invalid', or 'ok'."""
+    if value is None or pd.isna(value):
+        return "missing", None
+    text = str(value).strip()
+    if not text or text.lower() == "nan":
+        return "missing", None
+    try:
+        num = float(text)
+    except ValueError:
+        return "invalid", None
+    if num < 0:
+        return "invalid", None
+    return "ok", num
+
+
+def clean_text(value):
+    """Convert CSV or JSON values cleanly to string without 'nan'."""
+    if value is None or pd.isna(value):
+        return ""
+    text = str(value).strip()
+    return "" if text.lower() == "nan" else text
+
+
+def format_number(value):
+    """Format whole numbers without trailing .0, and decimals to 2 places."""
+    if value is None:
+        return None
+    rounded = round(float(value), 2)
+    if rounded.is_integer():
+        return int(rounded)
+    return rounded
+
+
+def build_synthetic_dataset():
+    """Create the 24 initial synthetic records across 6 days, 2 machines, 2 products, and 2 shifts."""
+    raw_specs = [
+        # Day 1: 2026-11-20
+        ("2026-11-20", "M1", "Product A", "Morning", 100, 25, "Normal", "", "", None),
+        ("2026-11-20", "M2", "Product B", "Morning", 150, 25, "Normal", "", "", None),
+        ("2026-11-20", "M1", "Product B", "Evening", 140, 20, "Normal", "", "", None),
+        ("2026-11-20", "M2", "Product A", "Evening", 100, 20, "Normal", "", "", None),
+        # Day 2: 2026-11-21
+        ("2026-11-21", "M1", "Product A", "Morning", 114, 30, "Recently Serviced", "2026-11-20", "Lubrication", None),
+        ("2026-11-21", "M2", "Product B", "Morning", 116, 20, "Normal", "", "", None),
+        ("2026-11-21", "M1", "Product B", "Evening", 204, 30, "Normal", "", "", None),
+        ("2026-11-21", "M2", "Product A", "Evening", 144, 30, "Normal", "", "", None),
+        # Day 3: 2026-11-22
+        ("2026-11-22", "M1", "Product A", "Morning", 84, 20, "Normal", "", "", None),
+        # Intentional Test Case: Mismatched time interval
+        ("2026-11-22", "M2", "Product B", "Morning", 120, 20, "Normal", "", "", ("2026-11-22 08:00", "2026-11-22 15:00")),
+        ("2026-11-22", "M1", "Product B", "Evening", 180, 25, "Recently Serviced", "2026-11-21", "Lubrication", None),
+        ("2026-11-22", "M2", "Product A", "Evening", 130, 25, "Recently Serviced", "2026-11-22", "Belt alignment", None),
+        # Day 4: 2026-11-23
+        # Intentional Test Case: Missing energy reading
+        ("2026-11-23", "M2", "Product A", "Morning", "", 25, "Normal", "", "", None),
+        ("2026-11-23", "M1", "Product B", "Morning", 186, 30, "Normal", "", "", None),
+        ("2026-11-23", "M2", "Product B", "Evening", 140, 20, "Normal", "", "", None),
+        # Intentional Test Case: Missing production count
+        ("2026-11-23", "M1", "Product A", "Evening", 120, "", "Normal", "", "", None),
+        # Day 5: 2026-11-24
+        # Intentional Test Case: Unusually high energy intensity (160 / 20 = 8 kWh/unit vs baseline 4)
+        ("2026-11-24", "M2", "Product A", "Morning", 160, 20, "Maintenance Required", "2026-11-24", "Motor inspection", None),
+        # Intentional Test Case: Unusually low energy intensity (60 / 20 = 3 kWh/unit vs baseline 6)
+        ("2026-11-24", "M1", "Product B", "Morning", 60, 20, "Recently Serviced", "2026-11-23", "Filter replacement", None),
+        ("2026-11-24", "M2", "Product B", "Evening", 170, 25, "Normal", "", "", None),
+        # Intentional Test Case: Zero production
+        ("2026-11-24", "M1", "Product A", "Evening", 40, 0, "Maintenance Required", "2026-11-24", "Conveyor jam check", None),
+        # Day 6: 2026-11-25
+        ("2026-11-25", "M2", "Product A", "Morning", 100, 25, "Normal", "", "", None),
+        ("2026-11-25", "M1", "Product B", "Morning", 150, 25, "Normal", "", "", None),
+        ("2026-11-25", "M2", "Product B", "Evening", 216, 30, "Normal", "", "", None),
+        ("2026-11-25", "M1", "Product A", "Evening", 100, 20, "Normal", "", "", None),
+    ]
+
+    rows = []
+    for idx, spec in enumerate(raw_specs, start=1):
+        date_str, machine, product, shift, energy, units, m_status, m_date, m_desc, custom_prod = spec
+        shift_start, shift_end = get_shift_bounds(date_str, shift)
+        e_start = shift_start.strftime(DATETIME_FORMAT)
+        e_end = shift_end.strftime(DATETIME_FORMAT)
+        if custom_prod:
+            p_start, p_end = custom_prod
+        else:
+            p_start, p_end = e_start, e_end
+
+        rows.append(
+            {
+                "Record ID": f"R{idx:02d}",
+                "Date": date_str,
+                "Machine ID": machine,
+                "Product": product,
+                "Shift": shift,
+                "Energy interval start": e_start,
+                "Energy interval end": e_end,
+                "Production interval start": p_start,
+                "Production interval end": p_end,
+                "Energy consumed (kWh)": energy,
+                "Units produced": units,
+                "Maintenance status": m_status,
+                "Maintenance date": m_date,
+                "Maintenance description": m_desc,
+            }
+        )
+    return pd.DataFrame(rows, columns=CSV_COLUMNS)
+
+
+def reset_csv_data():
+    """Restore manufacturing.csv to the original 24 synthetic records."""
+    df = build_synthetic_dataset()
+    df.to_csv(CSV_FILE, index=False)
+    return df
+
+
+def load_csv_data():
+    """Load manufacturing.csv, creating the initial synthetic dataset if the file is missing."""
+    if not os.path.exists(CSV_FILE):
+        return reset_csv_data()
+    return pd.read_csv(CSV_FILE, dtype=str, keep_default_na=False)
+
+
+def evaluate_record(row):
+    """Validate intervals, check data quality, and compute energy per unit for one record."""
+    record_id = clean_text(row.get("Record ID"))
+    date_str = clean_text(row.get("Date"))
+    machine_id = clean_text(row.get("Machine ID"))
+    product = clean_text(row.get("Product"))
+    shift = clean_text(row.get("Shift"))
+
+    e_start_raw = clean_text(row.get("Energy interval start"))
+    e_end_raw = clean_text(row.get("Energy interval end"))
+    p_start_raw = clean_text(row.get("Production interval start"))
+    p_end_raw = clean_text(row.get("Production interval end"))
+
+    m_status = clean_text(row.get("Maintenance status")) or "Normal"
+    m_date = clean_text(row.get("Maintenance date"))
+    m_desc = clean_text(row.get("Maintenance description"))
+
+    statuses = []
+    issues = []
+
+    def add_issue(status_label, message):
+        if status_label not in statuses:
+            statuses.append(status_label)
+        issues.append(message)
+
+    # 1. Check energy and production interval alignment and shift validity
+    e_start = parse_timestamp(e_start_raw)
+    e_end = parse_timestamp(e_end_raw)
+    p_start = parse_timestamp(p_start_raw)
+    p_end = parse_timestamp(p_end_raw)
+
+    intervals_valid = False
+    try:
+        shift_start, shift_end = get_shift_bounds(date_str, shift)
+    except ValueError:
+        shift_start, shift_end = None, None
+
+    if not all([e_start, e_end, p_start, p_end]):
+        add_issue("Invalid Data", "Invalid or missing energy/production interval timestamps.")
+    elif e_end <= e_start or p_end <= p_start:
+        add_issue("Invalid Data", "Interval end time must be after start time.")
+    elif e_start != p_start or e_end != p_end:
+        add_issue(
+            "Interval Mismatch",
+            f"Energy interval ({e_start_raw} to {e_end_raw}) does not match production interval ({p_start_raw} to {p_end_raw}).",
+        )
+    elif shift_start and shift_end and (e_start < shift_start or e_end > shift_end):
+        add_issue(
+            "Interval Mismatch",
+            f"Interval ({e_start_raw} to {e_end_raw}) falls outside the {shift} shift window ({shift_start.strftime(DATETIME_FORMAT)} to {shift_end.strftime(DATETIME_FORMAT)}).",
+        )
+    else:
+        intervals_valid = True
+
+    # 2. Check energy and production values
+    energy_state, energy_val = parse_optional_number(row.get("Energy consumed (kWh)"))
+    units_state, units_val = parse_optional_number(row.get("Units produced"))
+
+    if energy_state == "missing":
+        add_issue("Missing Data", "Energy reading (kWh) is missing.")
+    elif energy_state == "invalid":
+        add_issue("Invalid Data", "Energy consumed must be a valid non-negative number.")
+
+    if units_state == "missing":
+        add_issue("Missing Data", "Production count (units) is missing.")
+    elif units_state == "invalid":
+        add_issue("Invalid Data", "Units produced must be a valid non-negative number.")
+    elif units_val == 0:
+        add_issue(
+            "Zero Production",
+            "Units produced is 0; energy per unit cannot be calculated (avoiding division by zero).",
+        )
+
+    # 3. Calculate energy per unit only when all checks pass
+    is_valid_for_intensity = (
+        intervals_valid and energy_state == "ok" and units_state == "ok" and units_val > 0
+    )
+
+    energy_per_unit = (energy_val / units_val) if is_valid_for_intensity else None
+
+    return {
+        "record_id": record_id,
+        "date": date_str,
+        "machine_id": machine_id,
+        "product": product,
+        "shift": shift,
+        "energy_interval_start": e_start.strftime(DATETIME_FORMAT) if e_start else e_start_raw,
+        "energy_interval_end": e_end.strftime(DATETIME_FORMAT) if e_end else e_end_raw,
+        "production_interval_start": p_start.strftime(DATETIME_FORMAT) if p_start else p_start_raw,
+        "production_interval_end": p_end.strftime(DATETIME_FORMAT) if p_end else p_end_raw,
+        "energy_consumed": format_number(energy_val) if energy_state == "ok" else None,
+        "units_produced": format_number(units_val) if units_state == "ok" else None,
+        "energy_per_unit": round(energy_per_unit, 2) if energy_per_unit is not None else None,
+        "is_valid_for_intensity": is_valid_for_intensity,
+        "maintenance_status": m_status,
+        "maintenance_date": m_date,
+        "maintenance_description": m_desc,
+        "statuses": statuses,
+        "issues": issues,
+        "status": statuses[0] if statuses else "Normal",
+        "baseline": None,
+        "upper_threshold": None,
+        "lower_threshold": None,
+        "is_flagged": len(statuses) > 0,
+        "needs_alert": len(statuses) > 0,
+    }
+
+
+def classify_against_peers(rec, peer_values):
+    """Apply median +/-30% threshold comparison for a single valid record against peer values."""
+    if len(peer_values) < 3:
+        rec["status"] = "Insufficient Comparison Data"
+        rec["statuses"] = ["Insufficient Comparison Data"]
+        rec["issues"].append(
+            f"Only {len(peer_values)} other valid comparable record(s) found for {rec['product']} ({rec['shift']} shift); at least 3 required for baseline comparison."
+        )
+        rec["is_flagged"] = False
+        rec["needs_alert"] = True
+        return
+
+    baseline = float(pd.Series(peer_values).median())
+    if baseline <= 0:
+        rec["status"] = "Insufficient Comparison Data"
+        rec["statuses"] = ["Insufficient Comparison Data"]
+        rec["issues"].append("Reference baseline is zero or not meaningful for threshold comparison.")
+        rec["is_flagged"] = False
+        rec["needs_alert"] = True
+        return
+
+    upper = round(baseline * 1.30, 2)
+    lower = round(baseline * 0.70, 2)
+    baseline_rounded = round(baseline, 2)
+
+    rec["baseline"] = baseline_rounded
+    rec["upper_threshold"] = upper
+    rec["lower_threshold"] = lower
+
+    actual = rec["energy_per_unit"]
+    if actual > upper:
+        rec["status"] = "High Energy Intensity"
+        rec["statuses"] = ["High Energy Intensity"]
+        rec["issues"].append(
+            f"Energy intensity is {format_number(actual)} kWh/unit, exceeding the upper threshold of {format_number(upper)} kWh/unit (baseline {format_number(baseline_rounded)} kWh/unit). Review machine operation and maintenance information."
+        )
+        rec["is_flagged"] = True
+        rec["needs_alert"] = True
+    elif actual < lower:
+        rec["status"] = "Low Energy Intensity"
+        rec["statuses"] = ["Low Energy Intensity"]
+        rec["issues"].append(
+            f"Energy intensity is {format_number(actual)} kWh/unit, below the lower threshold of {format_number(lower)} kWh/unit (baseline {format_number(baseline_rounded)} kWh/unit). Review sensor reading, production count, and maintenance information."
+        )
+        rec["is_flagged"] = True
+        rec["needs_alert"] = True
+    else:
+        rec["status"] = "Normal"
+        rec["statuses"] = ["Normal"]
+        rec["is_flagged"] = False
+        rec["needs_alert"] = False
+
+
+def apply_anomaly_detection(evaluated_records):
+    """Compare each valid record against the median of at least 3 other valid records in the same Product + Shift group."""
+    for idx, rec in enumerate(evaluated_records):
+        if not rec["is_valid_for_intensity"]:
+            continue
+
+        peer_values = [
+            other["energy_per_unit"]
+            for other_idx, other in enumerate(evaluated_records)
+            if other_idx != idx
+            and other["is_valid_for_intensity"]
+            and other["product"] == rec["product"]
+            and other["shift"] == rec["shift"]
+        ]
+        classify_against_peers(rec, peer_values)
+
+
+def compute_group_stats(records):
+    """Return valid count, total energy, total units, and weighted energy intensity."""
+    valid = [r for r in records if r["is_valid_for_intensity"]]
+    total_energy = round(sum(r["energy_consumed"] for r in valid), 2)
+    total_units = sum(r["units_produced"] for r in valid)
+    intensity = round(total_energy / total_units, 2) if total_units > 0 else None
+    return {
+        "valid_count": len(valid),
+        "total_energy": format_number(total_energy),
+        "total_units": format_number(total_units),
+        "intensity": format_number(intensity),
+    }
+
+
+def compute_group_intensity(records):
+    """Calculate aggregate energy intensity = Sum(valid energy) / Sum(corresponding valid units)."""
+    return compute_group_stats(records)["intensity"]
+
+
+def validate_manual_payload(payload):
+    """Validate manual input from Calculator or Edit modal and build a clean CSV row dict."""
+    date_str = clean_text(payload.get("date"))
+    machine_id = clean_text(payload.get("machine_id"))
+    product = clean_text(payload.get("product"))
+    shift = clean_text(payload.get("shift"))
+
+    e_start_raw = clean_text(payload.get("energy_interval_start"))
+    e_end_raw = clean_text(payload.get("energy_interval_end"))
+    p_start_raw = clean_text(payload.get("production_interval_start"))
+    p_end_raw = clean_text(payload.get("production_interval_end"))
+
+    energy_raw = payload.get("energy_consumed", "")
+    units_raw = payload.get("units_produced", "")
+
+    m_status = clean_text(payload.get("maintenance_status")) or "Normal"
+    m_date = clean_text(payload.get("maintenance_date"))
+    m_desc = clean_text(payload.get("maintenance_description"))
+
+    if not date_str:
+        return None, "Date is required."
+    try:
+        datetime.strptime(date_str, "%Y-%m-%d")
+    except ValueError:
+        return None, "Invalid date format. Please use YYYY-MM-DD."
+
+    if machine_id not in ALLOWED_MACHINES:
+        return None, "Please select a valid Machine ID (M1 or M2)."
+    if product not in ALLOWED_PRODUCTS:
+        return None, "Please select a valid Product (Product A or Product B)."
+    if shift not in ALLOWED_SHIFTS:
+        return None, "Please select a valid Shift (Morning or Evening)."
+    if m_status not in ALLOWED_MAINTENANCE:
+        return None, "Please select a valid Maintenance status."
+
+    energy_text = "" if energy_raw is None else str(energy_raw).strip()
+    if energy_text != "":
+        try:
+            energy_num = float(energy_text)
+        except ValueError:
+            return None, "Energy consumed must be a valid number or left blank."
+        if energy_num < 0:
+            return None, "Energy consumed cannot be negative."
+        energy_to_save = format_number(energy_num)
+    else:
+        energy_to_save = ""
+
+    units_text = "" if units_raw is None else str(units_raw).strip()
+    if units_text != "":
+        try:
+            units_num = float(units_text)
+        except ValueError:
+            return None, "Units produced must be a valid number or left blank."
+        if units_num < 0:
+            return None, "Units produced cannot be negative."
+        if not units_num.is_integer():
+            return None, "Units produced must be a whole number (0 or greater)."
+        units_to_save = int(units_num)
+    else:
+        units_to_save = ""
+
+    e_start_dt = parse_timestamp(e_start_raw)
+    e_end_dt = parse_timestamp(e_end_raw)
+    p_start_dt = parse_timestamp(p_start_raw)
+    p_end_dt = parse_timestamp(p_end_raw)
+
+    row_dict = {
+        "Date": date_str,
+        "Machine ID": machine_id,
+        "Product": product,
+        "Shift": shift,
+        "Energy interval start": e_start_dt.strftime(DATETIME_FORMAT) if e_start_dt else e_start_raw,
+        "Energy interval end": e_end_dt.strftime(DATETIME_FORMAT) if e_end_dt else e_end_raw,
+        "Production interval start": p_start_dt.strftime(DATETIME_FORMAT) if p_start_dt else p_start_raw,
+        "Production interval end": p_end_dt.strftime(DATETIME_FORMAT) if p_end_dt else p_end_raw,
+        "Energy consumed (kWh)": energy_to_save,
+        "Units produced": units_to_save,
+        "Maintenance status": m_status,
+        "Maintenance date": m_date,
+        "Maintenance description": m_desc,
+    }
+    return row_dict, None
+
+
+def get_evaluated_dataset():
+    """Load CSV and evaluate all records with full-dataset anomaly baselines."""
+    df = load_csv_data()
+    all_records = [evaluate_record(row) for _, row in df.iterrows()]
+    apply_anomaly_detection(all_records)
+    return df, all_records
+
+
+def filter_records(records, product="All", machine="All", shift="All", date_from="", date_to=""):
+    """Apply Product, Machine, Shift, and Date Range filters without changing baselines."""
+    result = []
+    for r in records:
+        if product != "All" and r["product"] != product:
+            continue
+        if machine != "All" and r["machine_id"] != machine:
+            continue
+        if shift != "All" and r["shift"] != shift:
+            continue
+        if date_from and r["date"] < date_from:
+            continue
+        if date_to and r["date"] > date_to:
+            continue
+        result.append(r)
+    return result
+
+
+def build_dashboard_payload(product="All", machine="All", shift="All", date_from="", date_to=""):
+    """Build KPIs, charts, records, alerts, maintenance logs, and report summaries."""
+    _, all_records = get_evaluated_dataset()
+    filtered = filter_records(all_records, product, machine, shift, date_from, date_to)
+
+    overall_stats = compute_group_stats(filtered)
+    total_flagged = sum(1 for r in filtered if r["is_flagged"])
+
+    # Chart 1: Daily energy intensity over time
+    dates_sorted = sorted({r["date"] for r in filtered if r["date"]})
+    daily_labels = dates_sorted
+    daily_values = [
+        compute_group_intensity([r for r in filtered if r["date"] == d]) for d in dates_sorted
+    ]
+
+    # Chart 2: Machine-wise energy intensity
+    machine_labels = list(ALLOWED_MACHINES)
+    machine_values = [
+        compute_group_intensity([r for r in filtered if r["machine_id"] == m])
+        for m in machine_labels
+    ]
+
+    # Chart 3: Product-wise energy intensity
+    product_labels = list(ALLOWED_PRODUCTS)
+    product_values = [
+        compute_group_intensity([r for r in filtered if r["product"] == p])
+        for p in product_labels
+    ]
+
+    # Chart 4: Shift-wise energy intensity grouped by product
+    shift_morning_values = [
+        compute_group_intensity(
+            [r for r in filtered if r["product"] == p and r["shift"] == "Morning"]
+        )
+        for p in product_labels
+    ]
+    shift_evening_values = [
+        compute_group_intensity(
+            [r for r in filtered if r["product"] == p and r["shift"] == "Evening"]
+        )
+        for p in product_labels
+    ]
+
+    # Chart 5: Energy consumption vs production scatter points (valid records)
+    scatter_product_a = []
+    scatter_product_b = []
+    for r in filtered:
+        if r["is_valid_for_intensity"]:
+            point = {
+                "x": r["units_produced"],
+                "y": r["energy_consumed"],
+                "record_id": r["record_id"],
+                "machine": r["machine_id"],
+                "shift": r["shift"],
+                "intensity": r["energy_per_unit"],
+                "status": r["status"],
+            }
+            if r["product"] == "Product A":
+                scatter_product_a.append(point)
+            else:
+                scatter_product_b.append(point)
+
+    # Alerts & Anomalies (includes flagged issues plus Insufficient Comparison Data)
+    alerts = []
+    for r in filtered:
+        if r["needs_alert"]:
+            alerts.append(
+                {
+                    "record_id": r["record_id"],
+                    "date": r["date"],
+                    "energy_interval": f"{r['energy_interval_start']} to {r['energy_interval_end']}",
+                    "production_interval": f"{r['production_interval_start']} to {r['production_interval_end']}",
+                    "machine_id": r["machine_id"],
+                    "product": r["product"],
+                    "shift": r["shift"],
+                    "status": r["status"],
+                    "statuses": r["statuses"],
+                    "reasons": r["issues"],
+                    "actual_intensity": r["energy_per_unit"],
+                    "baseline": r["baseline"],
+                    "upper_threshold": r["upper_threshold"],
+                    "lower_threshold": r["lower_threshold"],
+                    "maintenance_status": r["maintenance_status"],
+                    "maintenance_date": r["maintenance_date"],
+                    "maintenance_description": r["maintenance_description"],
+                }
+            )
+
+    # Product & Shift Summary Table for Reports
+    summary_groups = []
+    for prod in ALLOWED_PRODUCTS:
+        for sh in ALLOWED_SHIFTS:
+            group_recs = [r for r in filtered if r["product"] == prod and r["shift"] == sh]
+            stats = compute_group_stats(group_recs)
+            summary_groups.append(
+                {
+                    "product": prod,
+                    "shift": sh,
+                    "total_records": len(group_recs),
+                    "valid_records": stats["valid_count"],
+                    "total_energy": stats["total_energy"],
+                    "total_units": stats["total_units"],
+                    "energy_intensity": stats["intensity"],
+                }
+            )
+
+    all_dates = sorted({r["date"] for r in all_records if r["date"]})
+
+    return {
+        "kpis": {
+            "total_valid_energy": overall_stats["total_energy"],
+            "total_valid_units": overall_stats["total_units"],
+            "overall_intensity": overall_stats["intensity"],
+            "total_flagged": total_flagged,
+            "total_records": len(filtered),
+            "valid_records_count": overall_stats["valid_count"],
+        },
+        "charts": {
+            "over_time": {"labels": daily_labels, "values": daily_values},
+            "machine_wise": {"labels": machine_labels, "values": machine_values},
+            "product_wise": {"labels": product_labels, "values": product_values},
+            "shift_wise": {
+                "labels": product_labels,
+                "morning": shift_morning_values,
+                "evening": shift_evening_values,
+            },
+            "energy_vs_production": {
+                "product_a": scatter_product_a,
+                "product_b": scatter_product_b,
+            },
+        },
+        "records": filtered,
+        "alerts": alerts,
+        "reports": {
+            "summary_groups": summary_groups,
+            "generated_at": datetime.now().strftime("%Y-%m-%d %H:%M"),
+        },
+        "filters": {
+            "product": product,
+            "machine": machine,
+            "shift": shift,
+            "date_from": date_from,
+            "date_to": date_to,
+            "min_date": all_dates[0] if all_dates else "",
+            "max_date": all_dates[-1] if all_dates else "",
+        },
+    }
+
+
+@app.route("/")
+def index():
+    """Serve the single-page industrial dashboard."""
+    return render_template("index.html")
+
+
+@app.route("/api/dashboard", methods=["GET"])
+def api_dashboard():
+    """Return calculated KPIs, charts, records, alerts, and report summaries."""
+    product = clean_text(request.args.get("product")) or "All"
+    machine = clean_text(request.args.get("machine")) or "All"
+    shift = clean_text(request.args.get("shift")) or "All"
+    date_from = clean_text(request.args.get("date_from"))
+    date_to = clean_text(request.args.get("date_to"))
+    return jsonify(build_dashboard_payload(product, machine, shift, date_from, date_to))
+
+
+@app.route("/api/calculate", methods=["POST"])
+def api_calculate_preview():
+    """Preview energy per unit, interval alignment, and anomaly check WITHOUT saving to CSV."""
+    payload = request.get_json(silent=True) or {}
+    row_dict, error = validate_manual_payload(payload)
+    if error:
+        return jsonify({"error": error}), 400
+
+    row_dict["Record ID"] = "PREVIEW"
+    preview_rec = evaluate_record(row_dict)
+
+    if preview_rec["is_valid_for_intensity"]:
+        _, all_records = get_evaluated_dataset()
+        peer_values = [
+            r["energy_per_unit"]
+            for r in all_records
+            if r["is_valid_for_intensity"]
+            and r["product"] == preview_rec["product"]
+            and r["shift"] == preview_rec["shift"]
+        ]
+        classify_against_peers(preview_rec, peer_values)
+
+    return jsonify({"preview": preview_rec})
+
+
+@app.route("/api/records", methods=["POST"])
+def api_add_record():
+    """Validate and save a new manufacturing record to manufacturing.csv."""
+    payload = request.get_json(silent=True) or {}
+    row_dict, error = validate_manual_payload(payload)
+    if error:
+        return jsonify({"error": error}), 400
+
+    df = load_csv_data()
+    next_num = len(df) + 1
+    existing_ids = set(df["Record ID"].astype(str).tolist())
+    while f"R{next_num:02d}" in existing_ids:
+        next_num += 1
+    new_id = f"R{next_num:02d}"
+    row_dict["Record ID"] = new_id
+
+    df = pd.concat([df, pd.DataFrame([row_dict], columns=CSV_COLUMNS)], ignore_index=True)
+    df.to_csv(CSV_FILE, index=False)
+
+    dashboard = build_dashboard_payload(
+        clean_text(payload.get("filter_product")) or "All",
+        clean_text(payload.get("filter_machine")) or "All",
+        clean_text(payload.get("filter_shift")) or "All",
+        clean_text(payload.get("filter_date_from")),
+        clean_text(payload.get("filter_date_to")),
+    )
+    _, all_records = get_evaluated_dataset()
+    created_record = next(r for r in all_records if r["record_id"] == new_id)
+
+    return jsonify({"record": created_record, "dashboard": dashboard}), 201
+
+
+@app.route("/api/records/<record_id>", methods=["PUT"])
+def api_update_record(record_id):
+    """Update an existing manufacturing or maintenance record in manufacturing.csv."""
+    payload = request.get_json(silent=True) or {}
+    df = load_csv_data()
+
+    matches = df.index[df["Record ID"] == record_id].tolist()
+    if not matches:
+        return jsonify({"error": f"Record {record_id} not found."}), 404
+
+    row_idx = matches[0]
+    existing = df.loc[row_idx].to_dict()
+
+    # Merge incoming fields with existing row so maintenance-only updates also work cleanly
+    merged_payload = {
+        "date": payload.get("date", existing["Date"]),
+        "machine_id": payload.get("machine_id", existing["Machine ID"]),
+        "product": payload.get("product", existing["Product"]),
+        "shift": payload.get("shift", existing["Shift"]),
+        "energy_interval_start": payload.get("energy_interval_start", existing["Energy interval start"]),
+        "energy_interval_end": payload.get("energy_interval_end", existing["Energy interval end"]),
+        "production_interval_start": payload.get("production_interval_start", existing["Production interval start"]),
+        "production_interval_end": payload.get("production_interval_end", existing["Production interval end"]),
+        "energy_consumed": payload.get("energy_consumed", existing["Energy consumed (kWh)"]),
+        "units_produced": payload.get("units_produced", existing["Units produced"]),
+        "maintenance_status": payload.get("maintenance_status", existing["Maintenance status"]),
+        "maintenance_date": payload.get("maintenance_date", existing["Maintenance date"]),
+        "maintenance_description": payload.get("maintenance_description", existing["Maintenance description"]),
+    }
+
+    row_dict, error = validate_manual_payload(merged_payload)
+    if error:
+        return jsonify({"error": error}), 400
+
+    row_dict["Record ID"] = record_id
+    for col in CSV_COLUMNS:
+        df.at[row_idx, col] = row_dict[col]
+    df.to_csv(CSV_FILE, index=False)
+
+    dashboard = build_dashboard_payload(
+        clean_text(payload.get("filter_product")) or "All",
+        clean_text(payload.get("filter_machine")) or "All",
+        clean_text(payload.get("filter_shift")) or "All",
+        clean_text(payload.get("filter_date_from")),
+        clean_text(payload.get("filter_date_to")),
+    )
+    _, all_records = get_evaluated_dataset()
+    updated_record = next(r for r in all_records if r["record_id"] == record_id)
+
+    return jsonify({"record": updated_record, "dashboard": dashboard})
+
+
+@app.route("/api/records/<record_id>", methods=["DELETE"])
+def api_delete_record(record_id):
+    """Delete a record from manufacturing.csv and return recalculated dashboard data."""
+    df = load_csv_data()
+    if record_id not in df["Record ID"].values:
+        return jsonify({"error": f"Record {record_id} not found."}), 404
+
+    df = df[df["Record ID"] != record_id]
+    df.to_csv(CSV_FILE, index=False)
+
+    dashboard = build_dashboard_payload(
+        clean_text(request.args.get("product")) or "All",
+        clean_text(request.args.get("machine")) or "All",
+        clean_text(request.args.get("shift")) or "All",
+        clean_text(request.args.get("date_from")),
+        clean_text(request.args.get("date_to")),
+    )
+    return jsonify({"message": f"Record {record_id} deleted.", "dashboard": dashboard})
+
+
+@app.route("/api/export/records", methods=["GET"])
+def api_export_records():
+    """Download manufacturing records CSV."""
+    df = load_csv_data()
+    csv_text = df.to_csv(index=False)
+    return Response(
+        csv_text,
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=manufacturing_records.csv"},
+    )
+
+
+@app.route("/api/export/analysis", methods=["GET"])
+def api_export_analysis():
+    """Download calculated energy intensity analysis and status summary as CSV."""
+    product = clean_text(request.args.get("product")) or "All"
+    machine = clean_text(request.args.get("machine")) or "All"
+    shift = clean_text(request.args.get("shift")) or "All"
+    date_from = clean_text(request.args.get("date_from"))
+    date_to = clean_text(request.args.get("date_to"))
+
+    payload = build_dashboard_payload(product, machine, shift, date_from, date_to)
+    rows = []
+    for r in payload["records"]:
+        rows.append(
+            {
+                "Record ID": r["record_id"],
+                "Date": r["date"],
+                "Machine ID": r["machine_id"],
+                "Product": r["product"],
+                "Shift": r["shift"],
+                "Energy Consumed (kWh)": r["energy_consumed"] if r["energy_consumed"] is not None else "",
+                "Units Produced": r["units_produced"] if r["units_produced"] is not None else "",
+                "Energy per Unit (kWh/unit)": r["energy_per_unit"] if r["energy_per_unit"] is not None else "N/A",
+                "Record Status": "; ".join(r["statuses"]) if r["statuses"] else "Normal",
+                "Baseline (kWh/unit)": r["baseline"] if r["baseline"] is not None else "N/A",
+                "Lower Threshold (-30%)": r["lower_threshold"] if r["lower_threshold"] is not None else "N/A",
+                "Upper Threshold (+30%)": r["upper_threshold"] if r["upper_threshold"] is not None else "N/A",
+                "Maintenance Status": r["maintenance_status"],
+                "Maintenance Date": r["maintenance_date"],
+                "Maintenance Description": r["maintenance_description"],
+                "Review Notes": " | ".join(r["issues"]),
+            }
+        )
+
+    buf = io.StringIO()
+    pd.DataFrame(rows).to_csv(buf, index=False)
+    return Response(
+        buf.getvalue(),
+        mimetype="text/csv",
+        headers={"Content-Disposition": "attachment; filename=energy_analysis_report.csv"},
+    )
+
+
+@app.route("/api/reset", methods=["POST"])
+def api_reset():
+    """Restore the original 24 synthetic records and return refreshed dashboard data."""
+    payload = request.get_json(silent=True) or {}
+    reset_csv_data()
+    return jsonify(
+        {
+            "message": "Demo dataset restored to the original 24 synthetic records.",
+            "dashboard": build_dashboard_payload(
+                clean_text(payload.get("product")) or "All",
+                clean_text(payload.get("machine")) or "All",
+                clean_text(payload.get("shift")) or "All",
+                clean_text(payload.get("date_from")),
+                clean_text(payload.get("date_to")),
+            ),
+        }
+    )
+
+
+if __name__ == "__main__":
+    if not os.path.exists(CSV_FILE):
+        reset_csv_data()
+    app.run(debug=True, host="127.0.0.1", port=5000)
