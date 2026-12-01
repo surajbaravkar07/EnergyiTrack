@@ -1197,6 +1197,34 @@ def run_streamlit_app():
         [data-testid="stMain"] [data-testid="stTabs"] button[role="tab"][aria-selected="true"] p {
             color: #1d4ed8 !important;
         }
+        [data-testid="stMain"] [data-testid="stRadio"] > div[role="radiogroup"] {
+            flex-direction: row !important;
+            gap: 8px !important;
+            background: #ffffff !important;
+            padding: 6px !important;
+            border-radius: 12px !important;
+            border: 1px solid #dbe6f3 !important;
+            box-shadow: 0 2px 10px rgba(15, 41, 74, 0.05) !important;
+            width: fit-content !important;
+            margin-bottom: 12px !important;
+        }
+        [data-testid="stMain"] [data-testid="stRadio"] label {
+            padding: 8px 18px !important;
+            border-radius: 8px !important;
+            margin: 0 !important;
+            cursor: pointer !important;
+        }
+        [data-testid="stMain"] [data-testid="stRadio"] label > div:first-child {
+            display: none !important;
+        }
+        [data-testid="stMain"] [data-testid="stRadio"] label:has(input:checked) {
+            background: linear-gradient(135deg, #2563eb 0%, #0d9488 100%) !important;
+            box-shadow: 0 2px 8px rgba(37, 99, 235, 0.28) !important;
+        }
+        [data-testid="stMain"] [data-testid="stRadio"] label:has(input:checked) p {
+            color: #ffffff !important;
+            font-weight: 700 !important;
+        }
         div[data-testid="stMetric"] {
             background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%) !important;
             border: 1px solid #dbe6f3 !important;
@@ -1905,80 +1933,285 @@ def run_streamlit_app():
         unsafe_allow_html=True,
     )
 
-    with st.container(border=True):
-        prod, mach, shift, d_from, d_to = _render_filter_bar("dash", full_payload)
+    view_mode = st.radio(
+        "Dashboard View",
+        ["📊 Analytics & Visualizations", "⚡ Energy per Unit Calculator"],
+        horizontal=True,
+        label_visibility="collapsed",
+        key="dash_view_mode",
+    )
 
-    dash_data = build_dashboard_payload(prod, mach, shift, d_from, d_to)
-    k = dash_data["kpis"]
+    if view_mode == "📊 Analytics & Visualizations":
+        with st.container(border=True):
+            prod, mach, shift, d_from, d_to = _render_filter_bar("dash", full_payload)
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Total Valid Energy (kWh)", k["total_valid_energy"])
-    m2.metric("Total Production (Units)", k["total_valid_units"])
-    m3.metric("Weighted Energy / Unit", f"{k['overall_intensity']} kWh/u" if k["overall_intensity"] is not None else "N/A")
-    m4.metric("Flagged Anomalies & Issues", k["total_flagged"])
+        dash_data = build_dashboard_payload(prod, mach, shift, d_from, d_to)
+        k = dash_data["kpis"]
 
-    _render_dashboard_visualizations(dash_data)
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Total Valid Energy (kWh)", k["total_valid_energy"])
+        m2.metric("Total Production (Units)", k["total_valid_units"])
+        m3.metric("Weighted Energy / Unit", f"{k['overall_intensity']} kWh/u" if k["overall_intensity"] is not None else "N/A")
+        m4.metric("Flagged Anomalies & Issues", k["total_flagged"])
 
-    # Bottom Data & Summary Snapshot Tabs
-    with st.container(border=True):
-        tab_summary, tab_records, tab_alerts = st.tabs(
-            ["Weighted Group Summary", f"Live Database Records ({len(dash_data['records'])})", f"Flagged Alerts ({len(dash_data['alerts'])})"]
-        )
-        with tab_summary:
-            rep_df = pd.DataFrame(
-                [
-                    {
-                        "Product": g["product"],
-                        "Shift": g["shift"],
-                        "Total Records": g["total_records"],
-                        "Valid Records": g["valid_records"],
-                        "Total Valid Energy (kWh)": g["total_energy"],
-                        "Total Valid Units": g["total_units"],
-                        "Weighted Intensity (kWh/unit)": g["energy_intensity"] if g["energy_intensity"] is not None else "N/A",
-                    }
-                    for g in dash_data["reports"]["summary_groups"]
-                ]
+        _render_dashboard_visualizations(dash_data)
+
+        # Bottom Data & Summary Snapshot Tabs
+        with st.container(border=True):
+            tab_summary, tab_records, tab_alerts = st.tabs(
+                ["Weighted Group Summary", f"Live Database Records ({len(dash_data['records'])})", f"Flagged Alerts ({len(dash_data['alerts'])})"]
             )
-            st.dataframe(rep_df, use_container_width=True, hide_index=True)
+            with tab_summary:
+                rep_df = pd.DataFrame(
+                    [
+                        {
+                            "Product": g["product"],
+                            "Shift": g["shift"],
+                            "Total Records": g["total_records"],
+                            "Valid Records": g["valid_records"],
+                            "Total Valid Energy (kWh)": g["total_energy"],
+                            "Total Valid Units": g["total_units"],
+                            "Weighted Intensity (kWh/unit)": g["energy_intensity"] if g["energy_intensity"] is not None else "N/A",
+                        }
+                        for g in dash_data["reports"]["summary_groups"]
+                    ]
+                )
+                st.dataframe(rep_df, use_container_width=True, hide_index=True)
 
-        with tab_records:
-            rec_df = pd.DataFrame(
-                [
-                    {
-                        "Record ID": r["record_id"],
-                        "Date": r["date"],
-                        "Machine": r["machine_id"],
-                        "Product": r["product"],
-                        "Shift": r["shift"],
-                        "Energy (kWh)": r["energy_consumed"] if r["energy_consumed"] is not None else "Missing",
-                        "Units": r["units_produced"] if r["units_produced"] is not None else "Missing",
-                        "Energy / Unit": f"{r['energy_per_unit']} kWh/u" if r["energy_per_unit"] is not None else "N/A",
-                        "Maintenance": r["maintenance_status"],
-                        "Status": _status_badge_md(r["statuses"]),
-                    }
-                    for r in dash_data["records"][::-1]
-                ]
-            )
-            st.dataframe(rec_df, use_container_width=True, hide_index=True)
+            with tab_records:
+                rec_df = pd.DataFrame(
+                    [
+                        {
+                            "Record ID": r["record_id"],
+                            "Date": r["date"],
+                            "Machine": r["machine_id"],
+                            "Product": r["product"],
+                            "Shift": r["shift"],
+                            "Energy (kWh)": r["energy_consumed"] if r["energy_consumed"] is not None else "Missing",
+                            "Units": r["units_produced"] if r["units_produced"] is not None else "Missing",
+                            "Energy / Unit": f"{r['energy_per_unit']} kWh/u" if r["energy_per_unit"] is not None else "N/A",
+                            "Maintenance": r["maintenance_status"],
+                            "Status": _status_badge_md(r["statuses"]),
+                        }
+                        for r in dash_data["records"][::-1]
+                    ]
+                )
+                st.dataframe(rec_df, use_container_width=True, hide_index=True)
 
-        with tab_alerts:
-            if not dash_data["alerts"]:
-                st.info("No alerts for the selected filters.")
+            with tab_alerts:
+                if not dash_data["alerts"]:
+                    st.info("No alerts for the selected filters.")
+                else:
+                    for a in dash_data["alerts"][::-1]:
+                        cls = "et-alert-anomaly" if a["status"] in ("High Energy Intensity", "Low Energy Intensity") else ("et-alert-info" if a["status"] == "Insufficient Comparison Data" else "et-alert-warn")
+                        actual_t = f"{a['actual_intensity']} kWh/unit" if a["actual_intensity"] is not None else "N/A"
+                        base_t = f"{a['baseline']} kWh/unit ({a['lower_threshold']}–{a['upper_threshold']})" if a["baseline"] is not None else "N/A"
+                        reasons_html = "<br/>".join(f"• {msg}" for msg in a["reasons"])
+                        st.markdown(
+                            f"<div class='{cls}'>"
+                            f"<strong>{a['record_id']} · Machine {a['machine_id']} · {a['product']} ({a['shift']})</strong> "
+                            f"[{_status_badge_md(a['statuses'])}] · <small>{a['date']}</small><br/>"
+                            f"{reasons_html}<br/>"
+                            f"<small><strong>Actual:</strong> {actual_t} | <strong>Baseline (±30%):</strong> {base_t} | <strong>Maintenance:</strong> {a['maintenance_status']}</small>"
+                            f"</div>",
+                            unsafe_allow_html=True,
+                        )
+
+    else:
+        st.info("Use **Calculate** to preview Energy per Unit and anomaly checks without saving, or **Save Record** to store directly in Supabase PostgreSQL and update all charts.")
+
+        presets = [
+            ("Normal (100/25)", "normal"),
+            ("Missing Energy", "missing"),
+            ("Zero Prod", "zero"),
+            ("Mismatch", "mismatch"),
+            ("High (80/10)", "high"),
+            ("Low (20/10)", "low"),
+            ("Evening Midnight", "evening"),
+        ]
+        if "calc_defaults" not in st.session_state:
+            st.session_state["calc_defaults"] = {
+                "date": "2026-11-26", "machine": "M1", "product": "Product A", "shift": "Morning",
+                "energy": "100", "units": "25", "m_status": "Normal", "m_date": "", "m_desc": "", "p_end_override": ""
+            }
+
+        with st.expander("⚡ Quick Demo Presets (Optional — Auto-fill sample test cases)", expanded=False):
+            preset_cols = st.columns(7)
+            for idx, (label, p_key) in enumerate(presets):
+                if preset_cols[idx].button(label, key=f"preset_{p_key}", use_container_width=True):
+                    base = {"date": "2026-11-26", "machine": "M1", "product": "Product A", "shift": "Morning", "energy": "", "units": "", "m_status": "Normal", "m_date": "", "m_desc": "", "p_end_override": ""}
+                    if p_key == "normal":
+                        base.update({"energy": "100", "units": "25"})
+                    elif p_key == "missing":
+                        base.update({"energy": "", "units": "25"})
+                    elif p_key == "zero":
+                        base.update({"energy": "100", "units": "0", "m_status": "Maintenance Required", "m_date": "2026-11-26", "m_desc": "Conveyor stop check"})
+                    elif p_key == "mismatch":
+                        base.update({"energy": "100", "units": "25", "p_end_override": "2026-11-26 15:00"})
+                    elif p_key == "high":
+                        base.update({"machine": "M2", "energy": "80", "units": "10", "m_status": "Maintenance Required", "m_date": "2026-11-26", "m_desc": "Motor inspection"})
+                    elif p_key == "low":
+                        base.update({"energy": "20", "units": "10", "m_status": "Recently Serviced", "m_date": "2026-11-26", "m_desc": "Filter replacement"})
+                    elif p_key == "evening":
+                        base.update({"shift": "Evening", "energy": "125", "units": "25"})
+                    st.session_state["calc_defaults"] = base
+                    st.rerun()
+
+        d = st.session_state["calc_defaults"]
+        with st.container(border=True):
+            st.markdown("<span class='et-sec-badge'>1 · BATCH &amp; MACHINE</span>", unsafe_allow_html=True)
+            r1c1, r1c2, r1c3, r1c4 = st.columns(4)
+            c_date = r1c1.text_input("Date (YYYY-MM-DD)", value=d["date"])
+            c_machine = r1c2.selectbox("Machine", ALLOWED_MACHINES, index=ALLOWED_MACHINES.index(d["machine"]))
+            c_product = r1c3.selectbox("Product", ALLOWED_PRODUCTS, index=ALLOWED_PRODUCTS.index(d["product"]))
+            c_shift = r1c4.selectbox("Shift", ALLOWED_SHIFTS, index=ALLOWED_SHIFTS.index(d["shift"]))
+
+            try:
+                s_dt, e_dt = get_shift_bounds(c_date, c_shift)
+                auto_start = s_dt.strftime(DATETIME_FORMAT)
+                auto_end = e_dt.strftime(DATETIME_FORMAT)
+            except Exception:
+                auto_start, auto_end = "", ""
+
+            st.markdown("<span class='et-sec-badge'>2 · SHIFT TIME INTERVALS</span>", unsafe_allow_html=True)
+            r2c1, r2c2, r2c3, r2c4 = st.columns(4)
+            e_start = r2c1.text_input("Energy Interval Start", value=auto_start)
+            e_end = r2c2.text_input("Energy Interval End", value=auto_end)
+            p_start = r2c3.text_input("Production Interval Start", value=auto_start)
+            p_end = r2c4.text_input("Production Interval End", value=d["p_end_override"] or auto_end)
+
+            st.markdown("<span class='et-sec-badge'>3 · ENERGY, PRODUCTION &amp; MAINTENANCE</span>", unsafe_allow_html=True)
+            r3c1, r3c2, r3c3, r3c4 = st.columns(4)
+            c_energy = r3c1.text_input("Energy Consumed (kWh)", value=d["energy"], placeholder="Leave blank for missing")
+            c_units = r3c2.text_input("Units Produced", value=d["units"], placeholder="Leave blank or 0")
+            c_m_status = r3c3.selectbox("Maintenance Status", ALLOWED_MAINTENANCE, index=ALLOWED_MAINTENANCE.index(d["m_status"]))
+            c_m_date = r3c4.text_input("Maintenance Date (Optional)", value=d["m_date"])
+            c_m_desc = st.text_input("Maintenance Description (Optional)", value=d["m_desc"])
+
+            b1, b2, b3 = st.columns([1, 1, 1])
+            calc_clicked = b1.button("Calculate", type="secondary", use_container_width=True)
+            save_clicked = b2.button("Save Record", type="primary", use_container_width=True)
+            clear_clicked = b3.button("Clear", use_container_width=True)
+
+        if clear_clicked:
+            st.session_state["calc_defaults"] = {
+                "date": "2026-11-26", "machine": "M1", "product": "Product A", "shift": "Morning",
+                "energy": "", "units": "", "m_status": "Normal", "m_date": "", "m_desc": "", "p_end_override": ""
+            }
+            st.session_state.pop("calc_preview", None)
+            st.rerun()
+
+        calc_payload = {
+            "date": c_date,
+            "machine_id": c_machine,
+            "product": c_product,
+            "shift": c_shift,
+            "energy_interval_start": e_start,
+            "energy_interval_end": e_end,
+            "production_interval_start": p_start,
+            "production_interval_end": p_end,
+            "energy_consumed": c_energy,
+            "units_produced": c_units,
+            "maintenance_status": c_m_status,
+            "maintenance_date": c_m_date,
+            "maintenance_description": c_m_desc,
+        }
+
+        if calc_clicked:
+            row_dict, err = validate_manual_payload(calc_payload)
+            if err:
+                st.error(err)
             else:
-                for a in dash_data["alerts"][::-1]:
-                    cls = "et-alert-anomaly" if a["status"] in ("High Energy Intensity", "Low Energy Intensity") else ("et-alert-info" if a["status"] == "Insufficient Comparison Data" else "et-alert-warn")
-                    actual_t = f"{a['actual_intensity']} kWh/unit" if a["actual_intensity"] is not None else "N/A"
-                    base_t = f"{a['baseline']} kWh/unit ({a['lower_threshold']}–{a['upper_threshold']})" if a["baseline"] is not None else "N/A"
-                    reasons_html = "<br/>".join(f"• {msg}" for msg in a["reasons"])
-                    st.markdown(
-                        f"<div class='{cls}'>"
-                        f"<strong>{a['record_id']} · Machine {a['machine_id']} · {a['product']} ({a['shift']})</strong> "
-                        f"[{_status_badge_md(a['statuses'])}] · <small>{a['date']}</small><br/>"
-                        f"{reasons_html}<br/>"
-                        f"<small><strong>Actual:</strong> {actual_t} | <strong>Baseline (±30%):</strong> {base_t} | <strong>Maintenance:</strong> {a['maintenance_status']}</small>"
-                        f"</div>",
-                        unsafe_allow_html=True,
-                    )
+                row_dict["Record ID"] = "PREVIEW"
+                prev = evaluate_record(row_dict)
+                if prev["is_valid_for_intensity"]:
+                    _, all_recs = get_evaluated_dataset()
+                    peers = [
+                        r["energy_per_unit"]
+                        for r in all_recs
+                        if r["is_valid_for_intensity"] and r["product"] == prev["product"] and r["shift"] == prev["shift"]
+                    ]
+                    classify_against_peers(prev, peers)
+                st.session_state["calc_preview"] = (prev, True)
+
+        if save_clicked:
+            row_dict, err = validate_manual_payload(calc_payload)
+            if err:
+                st.error(err)
+            else:
+                df = load_csv_data()
+                new_id = generate_next_record_id(df)
+                row_dict["Record ID"] = new_id
+                insert_record(CSV_FILE, row_dict, build_synthetic_dataset)
+                _, all_recs = get_evaluated_dataset()
+                saved_rec = next(r for r in all_recs if r["record_id"] == new_id)
+                st.session_state["calc_preview"] = (saved_rec, False)
+                st.success(f"Record {new_id} saved to database. Switch to Analytics & Visualizations to see it across all charts.")
+
+        if "calc_preview" in st.session_state:
+            rec, is_prev = st.session_state["calc_preview"]
+            title_txt = "Preview Result (Not Saved)" if is_prev else f"Saved Record ({rec['record_id']})"
+            e_txt = f"{rec['energy_consumed']} kWh" if rec["energy_consumed"] is not None else "Missing"
+            u_txt = f"{rec['units_produced']} units" if rec["units_produced"] is not None else "Missing"
+            epu_txt = f"{rec['energy_per_unit']} kWh/u" if rec["energy_per_unit"] is not None else "N/A"
+            status_txt = _status_badge_md(rec["statuses"])
+
+            if rec["status"] == "Normal":
+                pill_cls = "et-pill-normal"
+            elif rec["status"] in ("High Energy Intensity", "Zero Production", "Invalid Data"):
+                pill_cls = "et-pill-high"
+            elif rec["status"] == "Low Energy Intensity":
+                pill_cls = "et-pill-low"
+            else:
+                pill_cls = "et-pill-warn"
+
+            if rec["energy_per_unit"] is not None:
+                formula_html = (
+                    f"Energy per unit = {rec['energy_consumed']} kWh ÷ {rec['units_produced']} units = "
+                    f"<strong>{rec['energy_per_unit']} kWh/unit</strong>"
+                )
+            else:
+                formula_html = "Formula skipped (N/A) due to data-quality or interval validation check."
+
+            baseline_html = ""
+            if rec["baseline"] is not None:
+                baseline_html = (
+                    f"<div style='margin-top:8px; font-size:0.86rem; color:#475569;'>"
+                    f"<strong>Comparable Group Baseline ({rec['product']} · {rec['shift']}):</strong> "
+                    f"{rec['baseline']} kWh/unit &nbsp;|&nbsp; "
+                    f"Normal range (±30%): <strong>{rec['lower_threshold']} – {rec['upper_threshold']} kWh/unit</strong>"
+                    f"</div>"
+                )
+
+            st.markdown(
+                f"""
+                <div class="et-result-card">
+                    <div class="et-result-head">
+                        <span class="et-result-title">{title_txt}</span>
+                        <span class="et-pill {pill_cls}">{status_txt}</span>
+                    </div>
+                    <div class="et-result-grid">
+                        <div class="et-result-stat">
+                            <div class="et-result-stat-label">Energy Consumed</div>
+                            <div class="et-result-stat-val">{e_txt}</div>
+                        </div>
+                        <div class="et-result-stat">
+                            <div class="et-result-stat-label">Units Produced</div>
+                            <div class="et-result-stat-val">{u_txt}</div>
+                        </div>
+                        <div class="et-result-stat">
+                            <div class="et-result-stat-label">Energy Intensity</div>
+                            <div class="et-result-stat-val">{epu_txt}</div>
+                        </div>
+                    </div>
+                    <div class="et-result-formula">{formula_html}</div>
+                    {baseline_html}
+                </div>
+                """,
+                unsafe_allow_html=True,
+            )
+            for msg in rec["issues"]:
+                st.warning(msg)
 
 
 if is_running_in_streamlit():
