@@ -1172,14 +1172,30 @@ def run_streamlit_app():
             box-shadow: 0 2px 10px rgba(37, 99, 235, 0.35) !important;
             font-weight: 600 !important;
         }
-        [data-testid="stSidebar"] button,
-        [data-testid="stSidebar"] button p {
+        [data-testid="stSidebar"] [data-testid="stButton"] button,
+        [data-testid="stSidebar"] [data-testid="stButton"] button p {
             background-color: #991b1b !important;
             color: #ffffff !important;
         }
-        [data-testid="stSidebar"] button {
+        [data-testid="stSidebar"] [data-testid="stButton"] button {
             border: 1px solid #f87171 !important;
             border-radius: 8px !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stDownloadButton"] button,
+        [data-testid="stSidebar"] [data-testid="stDownloadButton"] button p {
+            background-color: #1d4ed8 !important;
+            color: #ffffff !important;
+        }
+        [data-testid="stSidebar"] [data-testid="stDownloadButton"] button {
+            border: 1px solid #60a5fa !important;
+            border-radius: 8px !important;
+        }
+        [data-testid="stMain"] [data-testid="stTabs"] button[role="tab"] p {
+            color: #475569 !important;
+            font-weight: 600 !important;
+        }
+        [data-testid="stMain"] [data-testid="stTabs"] button[role="tab"][aria-selected="true"] p {
+            color: #1d4ed8 !important;
         }
         div[data-testid="stMetric"] {
             background: linear-gradient(180deg, #ffffff 0%, #f8fbff 100%) !important;
@@ -1418,13 +1434,15 @@ def run_streamlit_app():
             .configure_legend(labelColor="#1e293b", titleColor="#0f294a", orient="bottom")
         )
 
-    def _render_charts_block(payload, include_all_five=False):
+    def _render_dashboard_visualizations(payload):
         charts = payload["charts"]
-        col_a, col_b = st.columns(2)
+        records = payload["records"]
 
-        with col_a:
+        # Row 1: Gradient Area Trend + Dual-Axis Combo (Energy Bars vs Units Line)
+        col_r1a, col_r1b = st.columns(2)
+        with col_r1a:
             with st.container(border=True):
-                st.subheader("Energy Intensity Trend (kWh/unit)")
+                st.subheader("1. Daily Energy Intensity Trend (Area + Baseline)")
                 df_time = pd.DataFrame(
                     {"Date": charts["over_time"]["labels"], "Intensity": charts["over_time"]["values"]}
                 ).dropna()
@@ -1469,17 +1487,56 @@ def run_streamlit_app():
                         .mark_rule(strokeDash=[6, 4], color="#dc2626", strokeWidth=2)
                         .encode(y="Average:Q", tooltip=[alt.Tooltip("Average:Q", title="Period Avg (kWh/u)")])
                     )
-                    st.altair_chart(_style_chart(area + points + avg_rule, 280), use_container_width=True)
+                    st.altair_chart(_style_chart(area + points + avg_rule, 290), use_container_width=True)
 
-        with col_b:
+        with col_r1b:
             with st.container(border=True):
-                st.subheader("Machine-wise Energy Intensity")
+                st.subheader("2. Daily Energy vs. Production Output (Dual-Axis)")
+                daily_totals = {}
+                for r in records:
+                    if r["is_valid_for_intensity"] and r["date"]:
+                        b = daily_totals.setdefault(r["date"], {"energy": 0.0, "units": 0})
+                        b["energy"] += r["energy_consumed"]
+                        b["units"] += r["units_produced"]
+                df_scale = pd.DataFrame(
+                    [
+                        {"Date": dt, "Energy (kWh)": round(v["energy"], 1), "Units": v["units"]}
+                        for dt, v in sorted(daily_totals.items())
+                    ]
+                )
+                if df_scale.empty:
+                    st.info("No valid daily energy/production totals available.")
+                else:
+                    base_s = alt.Chart(df_scale).encode(
+                        x=alt.X("Date:N", title="Date", axis=alt.Axis(labelAngle=-30))
+                    )
+                    e_bars = base_s.mark_bar(cornerRadiusTopLeft=5, cornerRadiusTopRight=5, color="#93c5fd", opacity=0.88).encode(
+                        y=alt.Y("Energy (kWh):Q", title="Total Energy (kWh)"),
+                        tooltip=["Date", "Energy (kWh)", "Units"],
+                    )
+                    u_line = base_s.mark_line(
+                        point=alt.OverlayMarkDef(color="#0d9488", size=65),
+                        color="#0d9488",
+                        strokeWidth=3,
+                    ).encode(
+                        y=alt.Y("Units:Q", title="Total Units Produced"),
+                        tooltip=["Date", "Energy (kWh)", "Units"],
+                    )
+                    combo_chart = alt.layer(e_bars, u_line).resolve_scale(y="independent")
+                    st.altair_chart(_style_chart(combo_chart, 290), use_container_width=True)
+
+        # Row 2: Machine-wise Bar + Product & Shift Grouped Bar
+        col_r2a, col_r2b = st.columns(2)
+        with col_r2a:
+            with st.container(border=True):
+                st.subheader("3. Machine-wise Energy Intensity (M1–M4)")
                 df_mach = pd.DataFrame(
                     {"Machine": charts["machine_wise"]["labels"], "Intensity": charts["machine_wise"]["values"]}
                 ).dropna()
                 if df_mach.empty:
                     st.info("No valid machine measurements available.")
                 else:
+                    mach_avg = round(float(df_mach["Intensity"].mean()), 2)
                     bars_m = (
                         alt.Chart(df_mach)
                         .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=48)
@@ -1502,17 +1559,16 @@ def run_streamlit_app():
                         .mark_text(dy=-10, fontWeight="bold", color="#0f294a")
                         .encode(x="Machine:N", y="Intensity:Q", text=alt.Text("Intensity:Q", format=".2f"))
                     )
-                    st.altair_chart(_style_chart(bars_m + labels_m, 280), use_container_width=True)
+                    fleet_rule = (
+                        alt.Chart(pd.DataFrame({"FleetAvg": [mach_avg]}))
+                        .mark_rule(strokeDash=[5, 4], color="#64748b", strokeWidth=1.8)
+                        .encode(y="FleetAvg:Q", tooltip=[alt.Tooltip("FleetAvg:Q", title="Machine Avg (kWh/u)")])
+                    )
+                    st.altair_chart(_style_chart(bars_m + labels_m + fleet_rule, 285), use_container_width=True)
 
-        if include_all_five:
-            col_c, col_d = st.columns(2)
-            shift_parent = col_c
-        else:
-            shift_parent = st.container()
-
-        with shift_parent:
+        with col_r2b:
             with st.container(border=True):
-                st.subheader("Product & Shift Comparison")
+                st.subheader("4. Product & Shift Comparison (Grouped Bar)")
                 rows_shift = []
                 for idx, p_name in enumerate(charts["shift_wise"]["labels"]):
                     if charts["shift_wise"]["morning"][idx] is not None:
@@ -1539,260 +1595,309 @@ def run_streamlit_app():
                         .mark_text(dy=-9, fontWeight="bold", fontSize=11, color="#0f294a")
                         .encode(x="Product:N", xOffset="Shift:N", y="Intensity:Q", text=alt.Text("Intensity:Q", format=".2f"))
                     )
-                    st.altair_chart(_style_chart(bars_s + labels_s, 280), use_container_width=True)
+                    st.altair_chart(_style_chart(bars_s + labels_s, 285), use_container_width=True)
 
-        if include_all_five:
-            with col_d:
-                with st.container(border=True):
-                    st.subheader("Product-wise Energy Intensity")
-                    df_prod = pd.DataFrame(
-                        {"Product": charts["product_wise"]["labels"], "Intensity": charts["product_wise"]["values"]}
-                    ).dropna()
-                    if df_prod.empty:
-                        st.info("No valid product data available.")
-                    else:
-                        bars_p = (
-                            alt.Chart(df_prod)
-                            .mark_bar(cornerRadiusTopLeft=8, cornerRadiusTopRight=8, size=56)
-                            .encode(
-                                x=alt.X("Product:N", axis=alt.Axis(labelAngle=0)),
-                                y=alt.Y("Intensity:Q", title="kWh / Unit", scale=alt.Scale(padding=18)),
-                                color=alt.Color("Product:N", scale=alt.Scale(range=["#0d9488", "#2563eb"]), legend=None),
-                                tooltip=["Product", "Intensity"],
-                            )
-                        )
-                        labels_p = (
-                            alt.Chart(df_prod)
-                            .mark_text(dy=-10, fontWeight="bold", color="#0f294a")
-                            .encode(x="Product:N", y="Intensity:Q", text=alt.Text("Intensity:Q", format=".2f"))
-                        )
-                        st.altair_chart(_style_chart(bars_p + labels_p, 280), use_container_width=True)
+        # Row 3: Multi-dimensional Bubble Scatter
+        with st.container(border=True):
+            st.subheader("5. Energy Consumption vs. Production Efficiency (Multi-Dimensional Bubble Plot)")
+            scatter_rows = []
+            for p_name, pts in [("Product A", charts["energy_vs_production"]["product_a"]), ("Product B", charts["energy_vs_production"]["product_b"])]:
+                for pt in pts:
+                    scatter_rows.append(
+                        {
+                            "Record ID": pt["record_id"],
+                            "Product": p_name,
+                            "Machine": pt["machine"],
+                            "Shift": pt["shift"],
+                            "Units": pt["x"],
+                            "Energy (kWh)": pt["y"],
+                            "Intensity (kWh/u)": pt["intensity"],
+                            "Status": pt["status"],
+                        }
+                    )
+            df_sc = pd.DataFrame(scatter_rows)
+            if df_sc.empty:
+                st.info("No valid batch scatter points available.")
+            else:
+                chart_sc = (
+                    alt.Chart(df_sc)
+                    .mark_point(filled=True, opacity=0.88)
+                    .encode(
+                        x=alt.X("Units:Q", title="Units Produced", scale=alt.Scale(zero=False, padding=15)),
+                        y=alt.Y("Energy (kWh):Q", title="Energy Consumed (kWh)", scale=alt.Scale(zero=False, padding=15)),
+                        size=alt.Size("Intensity (kWh/u):Q", title="Intensity (kWh/u)", scale=alt.Scale(range=[70, 420])),
+                        color=alt.Color(
+                            "Machine:N",
+                            title="Machine",
+                            scale=alt.Scale(
+                                domain=["M1", "M2", "M3", "M4"],
+                                range=["#2563eb", "#0d9488", "#f59e0b", "#6366f1"],
+                            ),
+                        ),
+                        shape=alt.Shape("Product:N", title="Product"),
+                        tooltip=["Record ID", "Machine", "Product", "Shift", "Units", "Energy (kWh)", "Intensity (kWh/u)", "Status"],
+                    )
+                )
+                st.altair_chart(_style_chart(chart_sc, 320), use_container_width=True)
 
+        # Row 4: Thermal Matrix Heatmap
+        with st.container(border=True):
+            st.subheader("6. Daily Machine × Shift Intensity Heatmap (kWh/unit)")
+            heat_groups = {}
+            for r in records:
+                if not r["is_valid_for_intensity"]:
+                    continue
+                key = (r["date"], f"{r['machine_id']} · {r['shift']}")
+                bucket = heat_groups.setdefault(key, {"energy": 0.0, "units": 0})
+                bucket["energy"] += r["energy_consumed"]
+                bucket["units"] += r["units_produced"]
+            heat_rows = [
+                {
+                    "Date": dt,
+                    "Lane": lane,
+                    "Energy (kWh)": round(vals["energy"], 2),
+                    "Units": vals["units"],
+                    "Intensity": round(vals["energy"] / vals["units"], 2),
+                }
+                for (dt, lane), vals in sorted(heat_groups.items())
+                if vals["units"] > 0
+            ]
+            df_heat = pd.DataFrame(heat_rows)
+            if df_heat.empty:
+                st.info("No valid records available for heatmap.")
+            else:
+                heat_rect = (
+                    alt.Chart(df_heat)
+                    .mark_rect(cornerRadius=5, stroke="#ffffff", strokeWidth=2)
+                    .encode(
+                        x=alt.X("Date:N", title="Date", axis=alt.Axis(labelAngle=-30)),
+                        y=alt.Y("Lane:N", title="Machine & Shift"),
+                        color=alt.Color("Intensity:Q", title="kWh / Unit", scale=alt.Scale(scheme="tealblues")),
+                        tooltip=["Date", "Lane", "Energy (kWh)", "Units", "Intensity"],
+                    )
+                )
+                heat_text = (
+                    alt.Chart(df_heat)
+                    .mark_text(fontSize=10, fontWeight="bold")
+                    .encode(
+                        x="Date:N",
+                        y="Lane:N",
+                        text=alt.Text("Intensity:Q", format=".1f"),
+                        color=alt.condition(
+                            alt.datum.Intensity > 6.5,
+                            alt.value("#ffffff"),
+                            alt.value("#0f172a"),
+                        ),
+                    )
+                )
+                st.altair_chart(_style_chart(heat_rect + heat_text, 310), use_container_width=True)
+
+        # Row 5: Energy Share Donut + Statistical Boxplot Distribution
+        col_r5a, col_r5b = st.columns(2)
+        with col_r5a:
             with st.container(border=True):
-                st.subheader("Energy Consumption vs Production Efficiency (Bubble View)")
-                scatter_rows = []
-                for p_name, pts in [("Product A", charts["energy_vs_production"]["product_a"]), ("Product B", charts["energy_vs_production"]["product_b"])]:
-                    for pt in pts:
-                        scatter_rows.append(
-                            {
-                                "Record ID": pt["record_id"],
-                                "Product": p_name,
-                                "Machine": pt["machine"],
-                                "Shift": pt["shift"],
-                                "Units": pt["x"],
-                                "Energy (kWh)": pt["y"],
-                                "Intensity (kWh/u)": pt["intensity"],
-                                "Status": pt["status"],
-                            }
-                        )
-                df_sc = pd.DataFrame(scatter_rows)
-                if df_sc.empty:
-                    st.info("No valid batch scatter points available.")
+                st.subheader("7. Valid Energy Share by Machine & Product (Donut)")
+                mix_totals = {}
+                for r in records:
+                    if r["is_valid_for_intensity"]:
+                        seg = f"{r['machine_id']} · {r['product']}"
+                        mix_totals[seg] = mix_totals.get(seg, 0.0) + r["energy_consumed"]
+                grand_total = sum(mix_totals.values())
+                df_mix = pd.DataFrame(
+                    [
+                        {
+                            "Segment": seg,
+                            "Energy (kWh)": round(val, 2),
+                            "Share (%)": round((val / grand_total) * 100, 1) if grand_total > 0 else 0.0,
+                        }
+                        for seg, val in sorted(mix_totals.items())
+                    ]
+                )
+                if df_mix.empty:
+                    st.info("No valid energy share data available.")
                 else:
-                    chart_sc = (
-                        alt.Chart(df_sc)
-                        .mark_point(filled=True, opacity=0.88)
+                    donut = (
+                        alt.Chart(df_mix)
+                        .mark_arc(innerRadius=58, outerRadius=105, cornerRadius=6, padAngle=0.03)
                         .encode(
-                            x=alt.X("Units:Q", title="Units Produced", scale=alt.Scale(zero=False, padding=15)),
-                            y=alt.Y("Energy (kWh):Q", title="Energy Consumed (kWh)", scale=alt.Scale(zero=False, padding=15)),
-                            size=alt.Size("Intensity (kWh/u):Q", title="Intensity (kWh/u)", scale=alt.Scale(range=[70, 420])),
-                            color=alt.Color("Product:N", scale=alt.Scale(domain=["Product A", "Product B"], range=["#0d9488", "#2563eb"])),
-                            shape=alt.Shape("Status:N", title="Batch Status"),
-                            tooltip=["Record ID", "Product", "Machine", "Shift", "Units", "Energy (kWh)", "Intensity (kWh/u)", "Status"],
+                            theta=alt.Theta("Energy (kWh):Q"),
+                            color=alt.Color(
+                                "Segment:N",
+                                scale=alt.Scale(
+                                    range=[
+                                        "#2563eb",
+                                        "#60a5fa",
+                                        "#0d9488",
+                                        "#2dd4bf",
+                                        "#f59e0b",
+                                        "#fbbf24",
+                                        "#6366f1",
+                                        "#a5b4fc",
+                                    ]
+                                ),
+                            ),
+                            tooltip=["Segment", "Energy (kWh)", "Share (%)"],
                         )
                     )
-                    st.altair_chart(_style_chart(chart_sc, 320), use_container_width=True)
+                    st.altair_chart(_style_chart(donut, 285), use_container_width=True)
 
+        with col_r5b:
             with st.container(border=True):
-                st.subheader("Daily Machine & Shift Intensity Heatmap (kWh/unit)")
-                heat_groups = {}
-                for r in payload["records"]:
-                    if not r["is_valid_for_intensity"]:
-                        continue
-                    key = (r["date"], f"{r['machine_id']} · {r['shift']}")
-                    bucket = heat_groups.setdefault(key, {"energy": 0.0, "units": 0})
-                    bucket["energy"] += r["energy_consumed"]
-                    bucket["units"] += r["units_produced"]
-                heat_rows = [
-                    {
-                        "Date": dt,
-                        "Lane": lane,
-                        "Energy (kWh)": round(vals["energy"], 2),
-                        "Units": vals["units"],
-                        "Intensity": round(vals["energy"] / vals["units"], 2),
-                    }
-                    for (dt, lane), vals in sorted(heat_groups.items())
-                    if vals["units"] > 0
-                ]
-                df_heat = pd.DataFrame(heat_rows)
-                if df_heat.empty:
-                    st.info("No valid records available for heatmap.")
+                st.subheader("8. Intensity Spread & Outliers by Group (Boxplot)")
+                df_dist = pd.DataFrame(
+                    [
+                        {
+                            "Group": f"{r['product']} · {r['shift']}",
+                            "Intensity (kWh/u)": r["energy_per_unit"],
+                        }
+                        for r in records
+                        if r["is_valid_for_intensity"] and r["energy_per_unit"] is not None
+                    ]
+                )
+                if df_dist.empty:
+                    st.info("No valid intensity distribution data available.")
                 else:
-                    heat_rect = (
-                        alt.Chart(df_heat)
-                        .mark_rect(cornerRadius=5, stroke="#ffffff", strokeWidth=2)
+                    box_chart = (
+                        alt.Chart(df_dist)
+                        .mark_boxplot(extent=1.5, size=38, outliers={"size": 75})
                         .encode(
-                            x=alt.X("Date:N", title="Date", axis=alt.Axis(labelAngle=-30)),
-                            y=alt.Y("Lane:N", title="Machine & Shift"),
-                            color=alt.Color("Intensity:Q", title="kWh / Unit", scale=alt.Scale(scheme="tealblues")),
-                            tooltip=["Date", "Lane", "Energy (kWh)", "Units", "Intensity"],
-                        )
-                    )
-                    heat_text = (
-                        alt.Chart(df_heat)
-                        .mark_text(fontSize=10, fontWeight="bold")
-                        .encode(
-                            x="Date:N",
-                            y="Lane:N",
-                            text=alt.Text("Intensity:Q", format=".1f"),
-                            color=alt.condition(
-                                alt.datum.Intensity > 6.5,
-                                alt.value("#ffffff"),
-                                alt.value("#0f172a"),
+                            x=alt.X("Group:N", title="Product · Shift", axis=alt.Axis(labelAngle=-15)),
+                            y=alt.Y("Intensity (kWh/u):Q", title="kWh / Unit", scale=alt.Scale(zero=False, padding=12)),
+                            color=alt.Color(
+                                "Group:N",
+                                scale=alt.Scale(range=["#2563eb", "#0d9488", "#6366f1", "#f59e0b"]),
+                                legend=None,
                             ),
                         )
                     )
-                    st.altair_chart(_style_chart(heat_rect + heat_text, 310), use_container_width=True)
+                    st.altair_chart(_style_chart(box_chart, 285), use_container_width=True)
 
-            col_e1, col_e2 = st.columns(2)
-            with col_e1:
-                with st.container(border=True):
-                    st.subheader("Valid Energy Share by Machine & Product")
-                    mix_totals = {}
-                    for r in payload["records"]:
-                        if r["is_valid_for_intensity"]:
-                            seg = f"{r['machine_id']} · {r['product']}"
-                            mix_totals[seg] = mix_totals.get(seg, 0.0) + r["energy_consumed"]
-                    grand_total = sum(mix_totals.values())
-                    df_mix = pd.DataFrame(
-                        [
-                            {
-                                "Segment": seg,
-                                "Energy (kWh)": round(val, 2),
-                                "Share (%)": round((val / grand_total) * 100, 1) if grand_total > 0 else 0.0,
-                            }
-                            for seg, val in sorted(mix_totals.items())
-                        ]
+        # Row 6: Stacked Machine Maintenance Health + Batch Quality Breakdown
+        col_r6a, col_r6b = st.columns(2)
+        with col_r6a:
+            with st.container(border=True):
+                st.subheader("9. Machine Maintenance Profile (Stacked Bar)")
+                maint_rows = []
+                for r in records:
+                    maint_rows.append({"Machine": r["machine_id"], "Maintenance": r["maintenance_status"]})
+                df_maint_bar = pd.DataFrame(maint_rows)
+                if df_maint_bar.empty:
+                    st.info("No maintenance status data available.")
+                else:
+                    maint_agg = (
+                        df_maint_bar.groupby(["Machine", "Maintenance"]).size().reset_index(name="Batches")
                     )
-                    if df_mix.empty:
-                        st.info("No valid energy share data available.")
-                    else:
-                        donut = (
-                            alt.Chart(df_mix)
-                            .mark_arc(innerRadius=58, outerRadius=105, cornerRadius=6, padAngle=0.03)
-                            .encode(
-                                theta=alt.Theta("Energy (kWh):Q"),
-                                color=alt.Color(
-                                    "Segment:N",
-                                    scale=alt.Scale(
-                                        range=[
-                                            "#2563eb",
-                                            "#60a5fa",
-                                            "#0d9488",
-                                            "#2dd4bf",
-                                            "#f59e0b",
-                                            "#fbbf24",
-                                            "#6366f1",
-                                            "#a5b4fc",
-                                        ]
-                                    ),
+                    maint_chart = (
+                        alt.Chart(maint_agg)
+                        .mark_bar(cornerRadiusTopRight=5, cornerRadiusBottomRight=5, size=28)
+                        .encode(
+                            y=alt.Y("Machine:N", title=None),
+                            x=alt.X("Batches:Q", title="Number of Batches"),
+                            color=alt.Color(
+                                "Maintenance:N",
+                                scale=alt.Scale(
+                                    domain=["Normal", "Recently Serviced", "Maintenance Required"],
+                                    range=["#0d9488", "#2563eb", "#dc2626"],
                                 ),
-                                tooltip=["Segment", "Energy (kWh)", "Share (%)"],
-                            )
+                            ),
+                            tooltip=["Machine", "Maintenance", "Batches"],
                         )
-                        st.altair_chart(_style_chart(donut, 270), use_container_width=True)
-
-            with col_e2:
-                with st.container(border=True):
-                    st.subheader("Batch Quality & Anomaly Breakdown")
-                    status_counts = {}
-                    for r in payload["records"]:
-                        label = r["status"] or "Normal"
-                        status_counts[label] = status_counts.get(label, 0) + 1
-                    df_st = pd.DataFrame(
-                        [{"Status": st_name, "Count": cnt} for st_name, cnt in status_counts.items()]
                     )
-                    if df_st.empty:
-                        st.info("No batch status records available.")
-                    else:
-                        status_palette = {
-                            "Normal": "#0d9488",
-                            "High Energy Intensity": "#dc2626",
-                            "Low Energy Intensity": "#2563eb",
-                            "Missing Data": "#d97706",
-                            "Zero Production": "#b91c1c",
-                            "Interval Mismatch": "#ea580c",
-                            "Invalid Data": "#7c3aed",
-                            "Insufficient Comparison Data": "#64748b",
-                        }
-                        domain_st = list(df_st["Status"])
-                        range_st = [status_palette.get(s, "#2563eb") for s in domain_st]
-                        bars_st = (
-                            alt.Chart(df_st)
-                            .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, size=24)
-                            .encode(
-                                y=alt.Y("Status:N", sort="-x", title=None),
-                                x=alt.X("Count:Q", title="Batches", scale=alt.Scale(padding=15)),
-                                color=alt.Color("Status:N", scale=alt.Scale(domain=domain_st, range=range_st), legend=None),
-                                tooltip=["Status", "Count"],
-                            )
+                    st.altair_chart(_style_chart(maint_chart, 260), use_container_width=True)
+
+        with col_r6b:
+            with st.container(border=True):
+                st.subheader("10. Batch Quality & Anomaly Breakdown")
+                status_counts = {}
+                for r in records:
+                    label = r["status"] or "Normal"
+                    status_counts[label] = status_counts.get(label, 0) + 1
+                df_st = pd.DataFrame(
+                    [{"Status": st_name, "Count": cnt} for st_name, cnt in status_counts.items()]
+                )
+                if df_st.empty:
+                    st.info("No batch status records available.")
+                else:
+                    status_palette = {
+                        "Normal": "#0d9488",
+                        "High Energy Intensity": "#dc2626",
+                        "Low Energy Intensity": "#2563eb",
+                        "Missing Data": "#d97706",
+                        "Zero Production": "#b91c1c",
+                        "Interval Mismatch": "#ea580c",
+                        "Invalid Data": "#7c3aed",
+                        "Insufficient Comparison Data": "#64748b",
+                    }
+                    domain_st = list(df_st["Status"])
+                    range_st = [status_palette.get(s, "#2563eb") for s in domain_st]
+                    bars_st = (
+                        alt.Chart(df_st)
+                        .mark_bar(cornerRadiusTopRight=6, cornerRadiusBottomRight=6, size=24)
+                        .encode(
+                            y=alt.Y("Status:N", sort="-x", title=None),
+                            x=alt.X("Count:Q", title="Batches", scale=alt.Scale(padding=15)),
+                            color=alt.Color("Status:N", scale=alt.Scale(domain=domain_st, range=range_st), legend=None),
+                            tooltip=["Status", "Count"],
                         )
-                        labels_st = (
-                            alt.Chart(df_st)
-                            .mark_text(dx=10, fontWeight="bold", color="#0f294a")
-                            .encode(y=alt.Y("Status:N", sort="-x"), x="Count:Q", text="Count:Q")
-                        )
-                        st.altair_chart(_style_chart(bars_st + labels_st, 270), use_container_width=True)
+                    )
+                    labels_st = (
+                        alt.Chart(df_st)
+                        .mark_text(dx=10, fontWeight="bold", color="#0f294a")
+                        .encode(y=alt.Y("Status:N", sort="-x"), x="Count:Q", text="Count:Q")
+                    )
+                    st.altair_chart(_style_chart(bars_st + labels_st, 260), use_container_width=True)
 
     full_payload = build_dashboard_payload()
+    storage_info = get_storage_status()
+    db_icon = "🟢" if storage_info["connected"] else "🟡"
 
-    # Sidebar Navigation
+    # Sidebar: Live Supabase Connection Info, Visualization Index & Data Export/Reset
     with st.sidebar:
         st.markdown("## ⚡ EnergyTrack")
-        st.caption("Manufacturing Energy Analytics · Synthetic Demo Dataset")
-        nav_choice = st.radio(
-            "Navigation",
-            [
-                "Overview",
-                "Energy Calculator",
-                "Manufacturing Records",
-                "Energy Analytics",
-                "Maintenance Logs",
-                "Alerts & Anomalies",
-                "Reports",
-            ],
-            label_visibility="collapsed",
+        st.caption("Manufacturing Energy Visualization Dashboard")
+        st.divider()
+        st.markdown("**Database Connection**")
+        st.caption(f"{db_icon} {storage_info['detail']}")
+        st.caption(f"Total Dataset: {len(full_payload['records'])} records · {full_payload['kpis']['total_flagged']} flagged")
+        st.divider()
+        st.markdown("**Dashboard Charts (10 Views)**")
+        st.caption(
+            "1. Intensity Area Trend\n"
+            "2. Dual-Axis Energy vs Units\n"
+            "3. Machine Comparison Bars\n"
+            "4. Product & Shift Grouped Bars\n"
+            "5. Efficiency Bubble Scatter\n"
+            "6. Machine × Shift Heatmap\n"
+            "7. Energy Share Donut\n"
+            "8. Intensity Boxplot Outliers\n"
+            "9. Maintenance Stacked Bars\n"
+            "10. Anomaly Status Breakdown"
         )
         st.divider()
-        storage_info = get_storage_status()
-        db_icon = "🟢" if storage_info["connected"] else "🟡"
-        st.caption(f"{db_icon} Storage: {storage_info['backend']}")
-        st.caption(f"Records: {len(full_payload['records'])} | Flagged: {full_payload['kpis']['total_flagged']}")
+        raw_csv_bytes = load_csv_data().to_csv(index=False)
+        st.download_button(
+            "Download Raw CSV",
+            data=raw_csv_bytes,
+            file_name="manufacturing_records.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
         if st.button("Reset Demo Data", use_container_width=True):
             reset_csv_data()
-            st.success("Restored 90 synthetic records.")
+            st.success("Restored 90 synthetic records in database.")
             st.rerun()
 
-    page_subtitles = {
-        "Overview": "Live KPIs, energy intensity trends, and recent operational alerts across M1–M4.",
-        "Energy Calculator": "Validate interval alignment, preview kWh/unit intensity, and detect anomalies before saving.",
-        "Manufacturing Records": "Search, inspect, edit, or delete production & meter batches in PostgreSQL.",
-        "Energy Analytics": "Multi-dimensional breakdown across machines, shifts, products, and 15-day heatmaps.",
-        "Maintenance Logs": "Track machine servicing history alongside energy intensity anomalies.",
-        "Alerts & Anomalies": "Review flagged high/low energy spikes, missing data, zero production, and mismatches.",
-        "Reports": "Weighted Product & Shift summary tables and one-click CSV report exports.",
-    }
-    storage_badge = "🟢 PostgreSQL Live" if storage_info["connected"] else "🟡 CSV Fallback"
+    storage_badge = "🟢 Supabase PostgreSQL" if storage_info["connected"] else "🟡 CSV Fallback"
     st.markdown(
         f"""
         <div class="et-hero">
             <div>
-                <h1>⚡ {nav_choice}</h1>
-                <p>{page_subtitles.get(nav_choice, "Manufacturing Energy per Unit Analysis")}</p>
+                <h1>⚡ EnergyTrack Analytics Dashboard</h1>
+                <p>Interactive multi-chart manufacturing energy intensity &amp; anomaly visualizations backed by PostgreSQL.</p>
             </div>
             <div class="et-hero-badges">
+                <span class="et-hero-badge">10 Visualizations</span>
                 <span class="et-hero-badge">4 Machines · M1–M4</span>
-                <span class="et-hero-badge">{len(full_payload['records'])} Records</span>
                 <span class="et-hero-badge">{storage_badge}</span>
             </div>
         </div>
@@ -1800,473 +1905,80 @@ def run_streamlit_app():
         unsafe_allow_html=True,
     )
 
-    # 1. OVERVIEW
-    if nav_choice == "Overview":
-        prod, mach, shift, d_from, d_to = _render_filter_bar("ov", full_payload)
-        ov_data = build_dashboard_payload(prod, mach, shift, d_from, d_to)
-        k = ov_data["kpis"]
+    with st.container(border=True):
+        prod, mach, shift, d_from, d_to = _render_filter_bar("dash", full_payload)
 
-        m1, m2, m3, m4 = st.columns(4)
-        m1.metric("Total Valid Energy (kWh)", k["total_valid_energy"])
-        m2.metric("Total Production (Units)", k["total_valid_units"])
-        m3.metric("Overall Energy / Unit", f"{k['overall_intensity']} kWh/u" if k["overall_intensity"] is not None else "N/A")
-        m4.metric("Records Requiring Review", k["total_flagged"])
+    dash_data = build_dashboard_payload(prod, mach, shift, d_from, d_to)
+    k = dash_data["kpis"]
 
-        _render_charts_block(ov_data, include_all_five=False)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric("Total Valid Energy (kWh)", k["total_valid_energy"])
+    m2.metric("Total Production (Units)", k["total_valid_units"])
+    m3.metric("Weighted Energy / Unit", f"{k['overall_intensity']} kWh/u" if k["overall_intensity"] is not None else "N/A")
+    m4.metric("Flagged Anomalies & Issues", k["total_flagged"])
 
-        col_l, col_r = st.columns(2)
-        with col_l:
-            st.subheader("Recent Alerts")
-            if not ov_data["alerts"]:
-                st.info("No alerts for the selected filters.")
-            else:
-                for a in ov_data["alerts"][-4:][::-1]:
-                    cls = "et-alert-anomaly" if a["status"] in ("High Energy Intensity", "Low Energy Intensity") else "et-alert-warn"
-                    st.markdown(
-                        f"<div class='{cls}'><strong>{a['record_id']} · {a['machine_id']} · {a['product']} ({a['shift']})</strong><br/>"
-                        f"<small>{_status_badge_md(a['statuses'])}</small><br/>{a['reasons'][0]}</div>",
-                        unsafe_allow_html=True,
-                    )
-        with col_r:
-            st.subheader("Recent Manufacturing Records")
-            recent_df = pd.DataFrame(
+    _render_dashboard_visualizations(dash_data)
+
+    # Bottom Data & Summary Snapshot Tabs
+    with st.container(border=True):
+        tab_summary, tab_records, tab_alerts = st.tabs(
+            ["Weighted Group Summary", f"Live Database Records ({len(dash_data['records'])})", f"Flagged Alerts ({len(dash_data['alerts'])})"]
+        )
+        with tab_summary:
+            rep_df = pd.DataFrame(
                 [
                     {
-                        "ID": r["record_id"],
+                        "Product": g["product"],
+                        "Shift": g["shift"],
+                        "Total Records": g["total_records"],
+                        "Valid Records": g["valid_records"],
+                        "Total Valid Energy (kWh)": g["total_energy"],
+                        "Total Valid Units": g["total_units"],
+                        "Weighted Intensity (kWh/unit)": g["energy_intensity"] if g["energy_intensity"] is not None else "N/A",
+                    }
+                    for g in dash_data["reports"]["summary_groups"]
+                ]
+            )
+            st.dataframe(rep_df, use_container_width=True, hide_index=True)
+
+        with tab_records:
+            rec_df = pd.DataFrame(
+                [
+                    {
+                        "Record ID": r["record_id"],
                         "Date": r["date"],
                         "Machine": r["machine_id"],
                         "Product": r["product"],
-                        "Intensity": f"{r['energy_per_unit']} kWh/u" if r["energy_per_unit"] is not None else "N/A",
+                        "Shift": r["shift"],
+                        "Energy (kWh)": r["energy_consumed"] if r["energy_consumed"] is not None else "Missing",
+                        "Units": r["units_produced"] if r["units_produced"] is not None else "Missing",
+                        "Energy / Unit": f"{r['energy_per_unit']} kWh/u" if r["energy_per_unit"] is not None else "N/A",
+                        "Maintenance": r["maintenance_status"],
                         "Status": _status_badge_md(r["statuses"]),
                     }
-                    for r in ov_data["records"][-6:][::-1]
+                    for r in dash_data["records"][::-1]
                 ]
             )
-            st.dataframe(recent_df, use_container_width=True, hide_index=True)
+            st.dataframe(rec_df, use_container_width=True, hide_index=True)
 
-    # 2. ENERGY CALCULATOR
-    elif nav_choice == "Energy Calculator":
-        st.info("Use **Calculate** to preview the formula and anomaly check without saving, or **Save Record** to persist to PostgreSQL (or CSV fallback).")
-
-        presets = [
-            ("Normal (100/25)", "normal"),
-            ("Missing Energy", "missing"),
-            ("Zero Prod", "zero"),
-            ("Mismatch", "mismatch"),
-            ("High (80/10)", "high"),
-            ("Low (20/10)", "low"),
-            ("Evening Midnight", "evening"),
-        ]
-        if "calc_defaults" not in st.session_state:
-            st.session_state["calc_defaults"] = {
-                "date": "2026-11-26", "machine": "M1", "product": "Product A", "shift": "Morning",
-                "energy": "100", "units": "25", "m_status": "Normal", "m_date": "", "m_desc": "", "p_end_override": ""
-            }
-
-        with st.expander("⚡ Quick Demo / Viva Presets (Optional — Click to auto-fill sample inputs)", expanded=False):
-            preset_cols = st.columns(7)
-            for idx, (label, p_key) in enumerate(presets):
-                if preset_cols[idx].button(label, key=f"preset_{p_key}", use_container_width=True):
-                    base = {"date": "2026-11-26", "machine": "M1", "product": "Product A", "shift": "Morning", "energy": "", "units": "", "m_status": "Normal", "m_date": "", "m_desc": "", "p_end_override": ""}
-                    if p_key == "normal":
-                        base.update({"energy": "100", "units": "25"})
-                    elif p_key == "missing":
-                        base.update({"energy": "", "units": "25"})
-                    elif p_key == "zero":
-                        base.update({"energy": "100", "units": "0", "m_status": "Maintenance Required", "m_date": "2026-11-26", "m_desc": "Conveyor stop check"})
-                    elif p_key == "mismatch":
-                        base.update({"energy": "100", "units": "25", "p_end_override": "2026-11-26 15:00"})
-                    elif p_key == "high":
-                        base.update({"machine": "M2", "energy": "80", "units": "10", "m_status": "Maintenance Required", "m_date": "2026-11-26", "m_desc": "Motor inspection"})
-                    elif p_key == "low":
-                        base.update({"energy": "20", "units": "10", "m_status": "Recently Serviced", "m_date": "2026-11-26", "m_desc": "Filter replacement"})
-                    elif p_key == "evening":
-                        base.update({"shift": "Evening", "energy": "125", "units": "25"})
-                    st.session_state["calc_defaults"] = base
-                    st.rerun()
-
-        d = st.session_state["calc_defaults"]
-        with st.container(border=True):
-            st.markdown("<span class='et-sec-badge'>1 · BATCH &amp; MACHINE</span>", unsafe_allow_html=True)
-            r1c1, r1c2, r1c3, r1c4 = st.columns(4)
-            c_date = r1c1.text_input("Date (YYYY-MM-DD)", value=d["date"])
-            c_machine = r1c2.selectbox("Machine", ALLOWED_MACHINES, index=ALLOWED_MACHINES.index(d["machine"]))
-            c_product = r1c3.selectbox("Product", ALLOWED_PRODUCTS, index=ALLOWED_PRODUCTS.index(d["product"]))
-            c_shift = r1c4.selectbox("Shift", ALLOWED_SHIFTS, index=ALLOWED_SHIFTS.index(d["shift"]))
-
-            try:
-                s_dt, e_dt = get_shift_bounds(c_date, c_shift)
-                auto_start = s_dt.strftime(DATETIME_FORMAT)
-                auto_end = e_dt.strftime(DATETIME_FORMAT)
-            except Exception:
-                auto_start, auto_end = "", ""
-
-            st.markdown("<span class='et-sec-badge'>2 · SHIFT TIME INTERVALS</span>", unsafe_allow_html=True)
-            r2c1, r2c2, r2c3, r2c4 = st.columns(4)
-            e_start = r2c1.text_input("Energy Interval Start", value=auto_start)
-            e_end = r2c2.text_input("Energy Interval End", value=auto_end)
-            p_start = r2c3.text_input("Production Interval Start", value=auto_start)
-            p_end = r2c4.text_input("Production Interval End", value=d["p_end_override"] or auto_end)
-
-            st.markdown("<span class='et-sec-badge'>3 · ENERGY, PRODUCTION &amp; MAINTENANCE</span>", unsafe_allow_html=True)
-            r3c1, r3c2, r3c3, r3c4 = st.columns(4)
-            c_energy = r3c1.text_input("Energy Consumed (kWh)", value=d["energy"], placeholder="Leave blank for missing")
-            c_units = r3c2.text_input("Units Produced", value=d["units"], placeholder="Leave blank or 0")
-            c_m_status = r3c3.selectbox("Maintenance Status", ALLOWED_MAINTENANCE, index=ALLOWED_MAINTENANCE.index(d["m_status"]))
-            c_m_date = r3c4.text_input("Maintenance Date (Optional)", value=d["m_date"])
-            c_m_desc = st.text_input("Maintenance Description (Optional)", value=d["m_desc"])
-
-            b1, b2, b3 = st.columns([1, 1, 1])
-            calc_clicked = b1.button("Calculate", type="secondary", use_container_width=True)
-            save_clicked = b2.button("Save Record", type="primary", use_container_width=True)
-            clear_clicked = b3.button("Clear", use_container_width=True)
-
-        if clear_clicked:
-            st.session_state["calc_defaults"] = {
-                "date": "2026-11-26", "machine": "M1", "product": "Product A", "shift": "Morning",
-                "energy": "", "units": "", "m_status": "Normal", "m_date": "", "m_desc": "", "p_end_override": ""
-            }
-            st.session_state.pop("calc_preview", None)
-            st.rerun()
-
-        calc_payload = {
-            "date": c_date,
-            "machine_id": c_machine,
-            "product": c_product,
-            "shift": c_shift,
-            "energy_interval_start": e_start,
-            "energy_interval_end": e_end,
-            "production_interval_start": p_start,
-            "production_interval_end": p_end,
-            "energy_consumed": c_energy,
-            "units_produced": c_units,
-            "maintenance_status": c_m_status,
-            "maintenance_date": c_m_date,
-            "maintenance_description": c_m_desc,
-        }
-
-        if calc_clicked:
-            row_dict, err = validate_manual_payload(calc_payload)
-            if err:
-                st.error(err)
+        with tab_alerts:
+            if not dash_data["alerts"]:
+                st.info("No alerts for the selected filters.")
             else:
-                row_dict["Record ID"] = "PREVIEW"
-                prev = evaluate_record(row_dict)
-                if prev["is_valid_for_intensity"]:
-                    _, all_recs = get_evaluated_dataset()
-                    peers = [
-                        r["energy_per_unit"]
-                        for r in all_recs
-                        if r["is_valid_for_intensity"] and r["product"] == prev["product"] and r["shift"] == prev["shift"]
-                    ]
-                    classify_against_peers(prev, peers)
-                st.session_state["calc_preview"] = (prev, True)
-
-        if save_clicked:
-            row_dict, err = validate_manual_payload(calc_payload)
-            if err:
-                st.error(err)
-            else:
-                df = load_csv_data()
-                new_id = generate_next_record_id(df)
-                row_dict["Record ID"] = new_id
-                insert_record(CSV_FILE, row_dict, build_synthetic_dataset)
-                _, all_recs = get_evaluated_dataset()
-                saved_rec = next(r for r in all_recs if r["record_id"] == new_id)
-                st.session_state["calc_preview"] = (saved_rec, False)
-                st.success(f"Record {new_id} saved.")
-
-        if "calc_preview" in st.session_state:
-            rec, is_prev = st.session_state["calc_preview"]
-            title_txt = "Preview Result (Not Saved)" if is_prev else f"Saved Record ({rec['record_id']})"
-            e_txt = f"{rec['energy_consumed']} kWh" if rec["energy_consumed"] is not None else "Missing"
-            u_txt = f"{rec['units_produced']} units" if rec["units_produced"] is not None else "Missing"
-            epu_txt = f"{rec['energy_per_unit']} kWh/u" if rec["energy_per_unit"] is not None else "N/A"
-            status_txt = _status_badge_md(rec["statuses"])
-
-            if rec["status"] == "Normal":
-                pill_cls = "et-pill-normal"
-            elif rec["status"] in ("High Energy Intensity", "Zero Production", "Invalid Data"):
-                pill_cls = "et-pill-high"
-            elif rec["status"] == "Low Energy Intensity":
-                pill_cls = "et-pill-low"
-            else:
-                pill_cls = "et-pill-warn"
-
-            if rec["energy_per_unit"] is not None:
-                formula_html = (
-                    f"Energy per unit = {rec['energy_consumed']} kWh ÷ {rec['units_produced']} units = "
-                    f"<strong>{rec['energy_per_unit']} kWh/unit</strong>"
-                )
-            else:
-                formula_html = "Formula skipped (N/A) due to data-quality or interval validation check."
-
-            baseline_html = ""
-            if rec["baseline"] is not None:
-                baseline_html = (
-                    f"<div style='margin-top:8px; font-size:0.86rem; color:#475569;'>"
-                    f"<strong>Comparable Group Baseline ({rec['product']} · {rec['shift']}):</strong> "
-                    f"{rec['baseline']} kWh/unit &nbsp;|&nbsp; "
-                    f"Normal range (±30%): <strong>{rec['lower_threshold']} – {rec['upper_threshold']} kWh/unit</strong>"
-                    f"</div>"
-                )
-
-            st.markdown(
-                f"""
-                <div class="et-result-card">
-                    <div class="et-result-head">
-                        <span class="et-result-title">{title_txt}</span>
-                        <span class="et-pill {pill_cls}">{status_txt}</span>
-                    </div>
-                    <div class="et-result-grid">
-                        <div class="et-result-stat">
-                            <div class="et-result-stat-label">Energy Consumed</div>
-                            <div class="et-result-stat-val">{e_txt}</div>
-                        </div>
-                        <div class="et-result-stat">
-                            <div class="et-result-stat-label">Units Produced</div>
-                            <div class="et-result-stat-val">{u_txt}</div>
-                        </div>
-                        <div class="et-result-stat">
-                            <div class="et-result-stat-label">Energy Intensity</div>
-                            <div class="et-result-stat-val">{epu_txt}</div>
-                        </div>
-                    </div>
-                    <div class="et-result-formula">{formula_html}</div>
-                    {baseline_html}
-                </div>
-                """,
-                unsafe_allow_html=True,
-            )
-            for msg in rec["issues"]:
-                st.warning(msg)
-
-    # 3. MANUFACTURING RECORDS
-    elif nav_choice == "Manufacturing Records":
-        sc1, sc2, sc3, sc4 = st.columns(4)
-        q = sc1.text_input("Search", placeholder="ID, machine, product, notes...").strip().lower()
-        fp = sc2.selectbox("Filter Product", ["All"] + ALLOWED_PRODUCTS)
-        fm = sc3.selectbox("Filter Machine", ["All"] + ALLOWED_MACHINES)
-        fs = sc4.selectbox("Filter Shift", ["All"] + ALLOWED_SHIFTS)
-
-        rows = [
-            r for r in full_payload["records"]
-            if (fp == "All" or r["product"] == fp)
-            and (fm == "All" or r["machine_id"] == fm)
-            and (fs == "All" or r["shift"] == fs)
-            and (not q or q in f"{r['record_id']} {r['date']} {r['machine_id']} {r['product']} {r['shift']} {r['maintenance_description']} {_status_badge_md(r['statuses'])}".lower())
-        ]
-
-        rec_df = pd.DataFrame(
-            [
-                {
-                    "Record ID": r["record_id"],
-                    "Date": r["date"],
-                    "Machine": r["machine_id"],
-                    "Product": r["product"],
-                    "Shift": r["shift"],
-                    "Energy (kWh)": r["energy_consumed"] if r["energy_consumed"] is not None else "Missing",
-                    "Units": r["units_produced"] if r["units_produced"] is not None else "Missing",
-                    "Energy / Unit": f"{r['energy_per_unit']} kWh/u" if r["energy_per_unit"] is not None else "N/A",
-                    "Energy Interval": f"{r['energy_interval_start']} → {r['energy_interval_end']}",
-                    "Production Interval": f"{r['production_interval_start']} → {r['production_interval_end']}",
-                    "Maintenance": r["maintenance_status"],
-                    "Status": _status_badge_md(r["statuses"]),
-                }
-                for r in rows
-            ]
-        )
-        st.dataframe(rec_df, use_container_width=True, hide_index=True)
-
-        if rows:
-            st.divider()
-            st.subheader("Edit or Delete Record")
-            rec_ids = [r["record_id"] for r in rows]
-            sel_id = st.selectbox("Select Record ID", rec_ids)
-            sel_rec = next(r for r in rows if r["record_id"] == sel_id)
-
-            with st.form("st_edit_form"):
-                ec1, ec2, ec3 = st.columns(3)
-                e_en = ec1.text_input("Energy Consumed (kWh)", value="" if sel_rec["energy_consumed"] is None else str(sel_rec["energy_consumed"]))
-                e_un = ec2.text_input("Units Produced", value="" if sel_rec["units_produced"] is None else str(sel_rec["units_produced"]))
-                e_ms = ec3.selectbox("Maintenance Status", ALLOWED_MAINTENANCE, index=ALLOWED_MAINTENANCE.index(sel_rec["maintenance_status"]))
-                ec4, ec5 = st.columns(2)
-                e_p_end = ec4.text_input("Production Interval End", value=sel_rec["production_interval_end"])
-                e_md = ec5.text_input("Maintenance Description", value=sel_rec["maintenance_description"])
-                upd_btn = st.form_submit_button("Save Changes", type="primary")
-
-                if upd_btn:
-                    merged = {
-                        "date": sel_rec["date"],
-                        "machine_id": sel_rec["machine_id"],
-                        "product": sel_rec["product"],
-                        "shift": sel_rec["shift"],
-                        "energy_interval_start": sel_rec["energy_interval_start"],
-                        "energy_interval_end": sel_rec["energy_interval_end"],
-                        "production_interval_start": sel_rec["production_interval_start"],
-                        "production_interval_end": e_p_end,
-                        "energy_consumed": e_en,
-                        "units_produced": e_un,
-                        "maintenance_status": e_ms,
-                        "maintenance_date": sel_rec["maintenance_date"],
-                        "maintenance_description": e_md,
-                    }
-                    row_dict, err = validate_manual_payload(merged)
-                    if err:
-                        st.error(err)
-                    else:
-                        row_dict["Record ID"] = sel_id
-                        update_record_in_store(CSV_FILE, sel_id, row_dict, build_synthetic_dataset)
-                        st.success(f"Record {sel_id} updated.")
-                        st.rerun()
-
-            if st.button(f"Delete Record {sel_id}", type="secondary"):
-                delete_record_in_store(CSV_FILE, sel_id, build_synthetic_dataset)
-                st.success(f"Record {sel_id} deleted.")
-                st.rerun()
-
-    # 4. ENERGY ANALYTICS
-    elif nav_choice == "Energy Analytics":
-        prod, mach, shift, d_from, d_to = _render_filter_bar("an", full_payload)
-        an_data = build_dashboard_payload(prod, mach, shift, d_from, d_to)
-        st.caption("Grouped energy intensity uses weighted Sum(Valid Energy) ÷ Sum(Corresponding Valid Units) and compares shifts within each product separately.")
-        _render_charts_block(an_data, include_all_five=True)
-
-    # 5. MAINTENANCE LOGS
-    elif nav_choice == "Maintenance Logs":
-        m_df = pd.DataFrame(
-            [
-                {
-                    "Record ID": r["record_id"],
-                    "Date": r["date"],
-                    "Machine": r["machine_id"],
-                    "Product / Shift": f"{r['product']} ({r['shift']})",
-                    "Maintenance Status": r["maintenance_status"],
-                    "Maintenance Date": r["maintenance_date"] or "—",
-                    "Description": r["maintenance_description"] or "—",
-                    "Record Status": _status_badge_md(r["statuses"]),
-                }
-                for r in full_payload["records"]
-            ]
-        )
-        st.dataframe(m_df, use_container_width=True, hide_index=True)
-
-        st.subheader("Update Maintenance Information")
-        m_ids = [r["record_id"] for r in full_payload["records"]]
-        m_sel = st.selectbox("Record ID to Update", m_ids)
-        m_rec = next(r for r in full_payload["records"] if r["record_id"] == m_sel)
-        with st.form("st_maint_form"):
-            mc1, mc2, mc3 = st.columns(3)
-            new_ms = mc1.selectbox("Status", ALLOWED_MAINTENANCE, index=ALLOWED_MAINTENANCE.index(m_rec["maintenance_status"]))
-            new_md = mc2.text_input("Maintenance Date", value=m_rec["maintenance_date"])
-            new_desc = mc3.text_input("Description", value=m_rec["maintenance_description"])
-            if st.form_submit_button("Update Maintenance", type="primary"):
-                df = load_csv_data()
-                idx = df.index[df["Record ID"] == m_sel].tolist()[0]
-                row_dict = df.loc[idx].to_dict()
-                row_dict["Maintenance status"] = new_ms
-                row_dict["Maintenance date"] = new_md.strip()
-                row_dict["Maintenance description"] = new_desc.strip()
-                update_record_in_store(CSV_FILE, m_sel, row_dict, build_synthetic_dataset)
-                st.success(f"Maintenance log updated for {m_sel}.")
-                st.rerun()
-
-    # 6. ALERTS & ANOMALIES
-    elif nav_choice == "Alerts & Anomalies":
-        alert_types = [
-            "All", "High Energy Intensity", "Low Energy Intensity", "Missing Data",
-            "Zero Production", "Interval Mismatch", "Invalid Data", "Insufficient Comparison Data"
-        ]
-        sel_type = st.selectbox("Filter by Alert Type", alert_types)
-        filtered_alerts = [
-            a for a in full_payload["alerts"]
-            if sel_type == "All" or sel_type in a["statuses"] or a["status"] == sel_type
-        ]
-        if not filtered_alerts:
-            st.info("No alerts match the selected alert type.")
-        else:
-            for a in filtered_alerts:
-                cls = "et-alert-anomaly" if a["status"] in ("High Energy Intensity", "Low Energy Intensity") else ("et-alert-info" if a["status"] == "Insufficient Comparison Data" else "et-alert-warn")
-                actual_t = f"{a['actual_intensity']} kWh/unit" if a["actual_intensity"] is not None else "N/A"
-                base_t = f"{a['baseline']} kWh/unit ({a['lower_threshold']}–{a['upper_threshold']})" if a["baseline"] is not None else "N/A"
-                maint_t = f"{a['maintenance_status']} {('(' + a['maintenance_date'] + ') ') if a['maintenance_date'] else ''}{a['maintenance_description']}"
-                reasons_html = "<br/>".join(f"• {msg}" for msg in a["reasons"])
-                st.markdown(
-                    f"<div class='{cls}'>"
-                    f"<strong>{a['record_id']} · Machine {a['machine_id']} · {a['product']} ({a['shift']})</strong> "
-                    f"[{_status_badge_md(a['statuses'])}]<br/>"
-                    f"<small>Date: {a['date']} | Energy: {a['energy_interval']} | Production: {a['production_interval']}</small><br/>"
-                    f"{reasons_html}<br/>"
-                    f"<small><strong>Actual:</strong> {actual_t} | <strong>Baseline &amp; Thresholds:</strong> {base_t} | <strong>Maintenance:</strong> {maint_t}</small>"
-                    f"</div>",
-                    unsafe_allow_html=True,
-                )
-
-    # 7. REPORTS
-    elif nav_choice == "Reports":
-        k = full_payload["kpis"]
-        r1, r2, r3, r4 = st.columns(4)
-        r1.metric("Total Valid Energy", f"{k['total_valid_energy']} kWh")
-        r2.metric("Total Production", f"{k['total_valid_units']} units")
-        r3.metric("Overall Intensity", f"{k['overall_intensity']} kWh/u" if k["overall_intensity"] is not None else "N/A")
-        r4.metric("Flagged Records", k["total_flagged"])
-
-        st.subheader("Product and Shift Summary (Weighted Group Intensity)")
-        rep_df = pd.DataFrame(
-            [
-                {
-                    "Product": g["product"],
-                    "Shift": g["shift"],
-                    "Total Records": g["total_records"],
-                    "Valid Records": g["valid_records"],
-                    "Total Valid Energy (kWh)": g["total_energy"],
-                    "Total Valid Units": g["total_units"],
-                    "Group Energy Intensity (kWh/unit)": g["energy_intensity"] if g["energy_intensity"] is not None else "N/A",
-                }
-                for g in full_payload["reports"]["summary_groups"]
-            ]
-        )
-        st.dataframe(rep_df, use_container_width=True, hide_index=True)
-
-        records_csv = load_csv_data().to_csv(index=False)
-        analysis_rows = [
-            {
-                "Record ID": r["record_id"],
-                "Date": r["date"],
-                "Machine ID": r["machine_id"],
-                "Product": r["product"],
-                "Shift": r["shift"],
-                "Energy Consumed (kWh)": r["energy_consumed"] if r["energy_consumed"] is not None else "",
-                "Units Produced": r["units_produced"] if r["units_produced"] is not None else "",
-                "Energy per Unit (kWh/unit)": r["energy_per_unit"] if r["energy_per_unit"] is not None else "N/A",
-                "Record Status": _status_badge_md(r["statuses"]),
-                "Baseline (kWh/unit)": r["baseline"] if r["baseline"] is not None else "N/A",
-                "Lower Threshold (-30%)": r["lower_threshold"] if r["lower_threshold"] is not None else "N/A",
-                "Upper Threshold (+30%)": r["upper_threshold"] if r["upper_threshold"] is not None else "N/A",
-                "Maintenance Status": r["maintenance_status"],
-                "Maintenance Date": r["maintenance_date"],
-                "Maintenance Description": r["maintenance_description"],
-                "Review Notes": " | ".join(r["issues"]),
-            }
-            for r in full_payload["records"]
-        ]
-        analysis_csv = pd.DataFrame(analysis_rows).to_csv(index=False)
-
-        dl1, dl2 = st.columns(2)
-        dl1.download_button(
-            "Download Manufacturing Records CSV",
-            data=records_csv,
-            file_name="manufacturing_records.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-        dl2.download_button(
-            "Download Energy Analysis CSV",
-            data=analysis_csv,
-            file_name="energy_analysis_report.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
+                for a in dash_data["alerts"][::-1]:
+                    cls = "et-alert-anomaly" if a["status"] in ("High Energy Intensity", "Low Energy Intensity") else ("et-alert-info" if a["status"] == "Insufficient Comparison Data" else "et-alert-warn")
+                    actual_t = f"{a['actual_intensity']} kWh/unit" if a["actual_intensity"] is not None else "N/A"
+                    base_t = f"{a['baseline']} kWh/unit ({a['lower_threshold']}–{a['upper_threshold']})" if a["baseline"] is not None else "N/A"
+                    reasons_html = "<br/>".join(f"• {msg}" for msg in a["reasons"])
+                    st.markdown(
+                        f"<div class='{cls}'>"
+                        f"<strong>{a['record_id']} · Machine {a['machine_id']} · {a['product']} ({a['shift']})</strong> "
+                        f"[{_status_badge_md(a['statuses'])}] · <small>{a['date']}</small><br/>"
+                        f"{reasons_html}<br/>"
+                        f"<small><strong>Actual:</strong> {actual_t} | <strong>Baseline (±30%):</strong> {base_t} | <strong>Maintenance:</strong> {a['maintenance_status']}</small>"
+                        f"</div>",
+                        unsafe_allow_html=True,
+                    )
 
 
 if is_running_in_streamlit():
